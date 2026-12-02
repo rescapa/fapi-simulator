@@ -186,7 +186,7 @@ function fichaERD(ctx, { arriba = '', pie = '', extra = '', nuevos = [] } = {}) 
     cuerpo: `${arriba}
       <div class="bloque-m barra-vigencia"><h3>Vigencia</h3><div class="progreso"><span style="width:${avance}%"></span></div><div class="linea"><span>${fecha(desde)}</span><span>${fecha(hasta)}</span></div></div>
       ${bloque('Compartes', permisos(lineas))}
-      <p class="dim">Consentimiento ${g.id.slice(0, 13)}…</p>`,
+      <p class="dim">Consentimiento · ref. ${refCorta(g.id)}</p>`,
     pie, extra
   });
 }
@@ -202,10 +202,16 @@ const PERFIL = { persona: 'Lucía Ramos', empresa: 'Comercial Lima SAC' };
 // Consentimientos que Finanzia tiene guardados: los de la cartera o uno de ejemplo por entidad.
 // clave: grant_id (cartera) o entidad (ejemplo, que se crea al elegirlo).
 function consentimientosFinanzia(ctx) {
-  if (mios(ctx)) return ctx.cartera.map((e) => ({ clave: e.id, banco: e.banco, perfil: e.perfil, estado: e.estadoGrant, validTo: e.validTo }));
+  if (mios(ctx)) return ctx.cartera.map((e) => ({ clave: e.id, banco: e.banco, perfil: e.perfil, estado: e.estadoGrant, validTo: e.validTo, productos: e.seleccion || [], creado: e.creado }));
   const validTo = sumarMeses(inicioDelDia(reloj.ahora() - E.ANTIGUEDAD_DIAS * 86400_000), 6);
-  return Object.values(ENTIDADES).map((e) => ({ clave: e.clave, banco: e.clave, perfil: 'persona', estado: 'Authorised', validTo }));
+  const creado = reloj.ahora() - E.ANTIGUEDAD_DIAS * 86400_000;
+  return Object.values(ENTIDADES).map((e) => ({ clave: e.clave, banco: e.clave, perfil: 'persona', estado: 'Authorised', validTo, productos: e.preseleccion.persona, creado }));
 }
+
+// Productos de un consentimiento en forma corta («Ahorros ••4821, Visa Clásica ••7731»).
+// Referencia corta del grant (sus últimos caracteres), para distinguir consentimientos iguales.
+const refCorta = (grantId) => String(grantId).slice(-6);
+const productosCortos = (ids) => ids.map(producto).filter(Boolean).map((p) => `${p.nombre} ${p.mascara}`).join(', ');
 
 // Deja listo el consentimiento elegido: restaura su mundo (cartera) o crea el de ejemplo.
 async function prepararConsentimiento(ctx, clave) {
@@ -245,19 +251,22 @@ const pasoBancosERD = (siguiente, { soloActivos = false } = {}) => {
     refs: ['Cap. 8.5'], principal: (ctx) => (elegibles(ctx).length ? 'ver' : null),
     pantalla: (ctx) => {
       const lista = consentimientosFinanzia(ctx);
-      const filas = Object.values(ENTIDADES).flatMap((e) => {
+      // Agrupados por entidad: cada fila dice de quién es (Lucía o su empresa) y qué productos comparte.
+      const grupos = Object.values(ENTIDADES).map((e) => {
         const suyos = lista.filter((c) => c.banco === e.clave);
-        if (!suyos.length) return [fila({ ico: 'banco', t: nombreEntidad(e), s: 'Sin conectar', fin: '' })];
-        return suyos.map((c) => {
-          const s = `${tagEstado(c.estado)}${c.perfil === 'empresa' ? ` · ${PERFIL.empresa}` : ''}${c.validTo ? ` · hasta ${fecha(c.validTo)}` : ''}`;
-          return !soloActivos || c.estado === 'Authorised'
-            ? fila({ ico: 'banco', t: nombreEntidad(e), s, accion: 'ver', arg: c.clave })
-            : fila({ ico: 'banco', t: nombreEntidad(e), s, fin: '' });
-        });
+        const cab = `<p class="grupo-m">${icono('banco')}<span>${nombreEntidad(e)}</span><em>${suyos.length ? `${suyos.length} ${suyos.length === 1 ? 'consentimiento' : 'consentimientos'}` : 'Sin conectar'}</em></p>`;
+        if (!suyos.length) return cab;
+        return `${cab}<div class="lista-m">${suyos.map((c) => {
+          const datos = {
+            ico: c.perfil === 'empresa' ? 'usuarios' : 'cuenta', t: PERFIL[c.perfil],
+            s: `${tagEstado(c.estado)} · dado el ${fecha(c.creado)}${mios(ctx) ? `, ${hora(c.creado).slice(0, 5)}` : ''}${c.validTo ? ` · hasta ${fecha(c.validTo)}` : ''}<br>${productosCortos(c.productos)}${mios(ctx) ? ` · ref. ${refCorta(c.clave)}` : ''}`
+          };
+          return !soloActivos || c.estado === 'Authorised' ? fila({ ...datos, accion: 'ver', arg: c.clave }) : fila({ ...datos, fin: '' });
+        }).join('')}</div>`;
       });
       return movil({
         titulo: 'Mis bancos', sub: 'Lucía Ramos',
-        cuerpo: `<div class="lista-m">${filas.join('')}</div>
+        cuerpo: `${grupos.join('')}
           ${mios(ctx) && !lista.length ? aviso('warn', 'info', 'Aún no has creado consentimientos', 'Haz antes un alta o una actuación conjunta, o elige «De ejemplo» en la barra.') : ''}
           ${aviso('', 'info', '', 'Finanzia solo ve los consentimientos que le han dado a ella.')}`
       });
@@ -343,7 +352,9 @@ const pasoListaBanca = (siguiente, alPulsar) => ({
     app: 'epd', titulo: 'Finanzas abiertas', sub: 'Quién accede a tus datos',
     cuerpo: `<div class="lista-m">${ordenBanca(grantsDePersona(ctx.m, ctx.dni)).map((g) => {
       const tag = tagEstado(estadoGrant(g));
-      return fila({ ico: 'documento', t: `${g.erd}${deEmpresa(g) ? ` · ${PERFIL.empresa}` : ''}`, s: `${tag} · ${FINALIDADES[g.ad[0].purpose.code]?.texto || ''} · hasta ${fecha(g.validTo)}`, accion: 'ver', arg: g.id });
+      // Con varios de la misma app, los productos y el titular los distinguen.
+      const ids = g.ad.flatMap((o) => o.identifier);
+      return fila({ ico: 'documento', t: `${g.erd}${deEmpresa(g) ? ` · ${PERFIL.empresa}` : ''}`, s: `${tag} · hasta ${fecha(g.validTo)}<br>${FINALIDADES[g.ad[0].purpose.code]?.texto || ''}<br>${productosCortos(ids)} · ref. ${refCorta(g.id)}`, accion: 'ver', arg: g.id });
     }).join('')}</div>`
   }),
   acciones: {
@@ -372,6 +383,7 @@ function pantallaDetalleBanca(ctx, { pie = '', extra = '' } = {}) {
       ${bloque('Accede a', permisos(resumenAD(g.ad)))}
       ${bloque('Productos', permisos(g.ad.flatMap((o) => o.identifier.map((id) => descProducto(producto(id))))))}
       ${bloque('Vigencia', `<p>Del ${fecha(g.ad[0].validFrom || g.creado)} al ${fecha(g.validTo)}</p>`)}
+      <p class="dim">Consentimiento · ref. ${refCorta(g.id)}</p>
       ${fin ? aviso('', est === 'Revoked' ? 'candado' : 'reloj', est === 'Revoked' ? `Revocado el ${fecha(fin.hora)}` : `Expiró el ${fecha(fin.hora)}`, 'Ya no da acceso a tus datos. Se conserva como registro.') : ''}`,
     pie, extra
   });
