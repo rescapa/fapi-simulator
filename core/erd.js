@@ -46,7 +46,7 @@ export async function descubrir(ctx) {
   registro.añadir({
     tipo: 'http', de: 'erd', a: 'dir', titulo: 'Consulta al Directorio de participantes',
     peticion: { metodo: 'GET', url: `${DIRECTORIO}/participantes/${EPD.id}`, mtls: ctx.m.huellaErd },
-    respuesta: { estado: 200, cuerpo: { participantId: EPD.id, nombre: nombreEntidad(EPD), roles: p.roles, estado: p.estado, issuer: p.issuer, metadata: p.metadata, jwks_uri: p.jwksUri } },
+    respuesta: { estado: 200, cuerpo: { organization_id: EPD.id, organization_name: nombreEntidad(EPD), roles: p.roles, status: p.estado === 'Habilitado' ? 'Enabled' : p.estado, issuer: p.issuer, metadata: p.metadata, jwks_uri: p.jwksUri } },
     comprobaciones: [{ texto: 'Participante habilitado con rol EPD', ref: 'Cap. 2.3.1', ok: p.estado === 'Habilitado' && p.roles.includes('EPD') }]
   });
   const meta = metadataAS(ctx.m);
@@ -250,7 +250,7 @@ export async function cargarDatos(ctx) {
 export function iniciarSesionERD(ctx) {
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'erd', titulo: 'Inicio de sesión en la app de Finanzia',
-    detalle: { usuario: 'lucia.ramos@correo.pe (ficticio)', metodo: 'face' },
+    detalle: { username: 'lucia.ramos@correo.pe (ficticio)', method: 'face' },
     comprobaciones: [
       { texto: 'Acceso propio de la ERD: no forma parte del perfil FAPI ni se comunica al banco', ref: 'Cap. 1.1', ok: true },
       { texto: 'Para consultar el grant no hace falta autenticar a la usuaria ante el banco', ref: 'Cap. 8.5', ok: true }
@@ -300,7 +300,7 @@ export async function sembrar(ctx) {
   registro.añadir({
     tipo: 'nota', de: 'erd', a: 'as', titulo: `Precondición: consentimiento autorizado hace ${ANTIGUEDAD_DIAS} días (alta)`,
     detalle: {
-      grant_id: g.id, estado: estadoGrant(g), creado: new Date(g.creado).toISOString(), validTo: g.validTo,
+      grant_id: g.id, status: estadoGrant(g), created_at: new Date(g.creado).toISOString(), validTo: g.validTo,
       access_token: 'caducado (600 s)', refresh_token: 'vigente hasta validTo', authorization_details: g.ad
     },
     nota: `Para centrarse en este flujo, el alta se ejecutó de forma silenciosa, con los mismos controles reales, hace ${ANTIGUEDAD_DIAS} días. Su access token caducó hace tiempo; Finanzia conserva el refresh token.`
@@ -319,7 +319,7 @@ export async function partirDePropio(ctx) {
   registro.añadir({
     tipo: 'nota', de: 'erd', a: 'as', titulo: `Consentimiento elegido: ${epd(ctx.m).nombre}${perfil(ctx.m) === 'empresa' ? ' · Comercial Lima SAC' : ''}`,
     detalle: {
-      grant_id: g.id, estado: estadoGrant(g), creado: new Date(g.creado).toISOString(), validTo: g.validTo,
+      grant_id: g.id, status: estadoGrant(g), created_at: new Date(g.creado).toISOString(), validTo: g.validTo,
       access_token: accessVigente(ctx) ? 'vigente' : 'caducado (600 s)', authorization_details: g.ad
     },
     nota: 'Es uno de los consentimientos que creaste en el simulador, con los cambios que le hayas hecho después, y no uno de ejemplo.'

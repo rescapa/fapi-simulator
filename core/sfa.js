@@ -326,7 +326,7 @@ export function autorizar(m, { clientId, requestUri }) {
       { estado: 400, cuerpo: { error: 'invalid_request_uri' } },
       { comprobaciones: lista, nota: 'El AS no puede confiar en el redirect_uri: muestra su propia página de error y no redirige (Anexo 4, numeral 2).' });
     if (fallo === 'reutilizado') {
-      registro.añadir({ tipo: 'interno', de: 'as', a: 'as', titulo: 'Evento de seguridad: request_uri reutilizado', detalle: { tipo: 'security.request_uri_reuse', request_uri: requestUri, client_id: clientId }, error: true, nota: 'Se registra para auditoría (retención mínima de 10 años).' });
+      registro.añadir({ tipo: 'interno', de: 'as', a: 'as', titulo: 'Evento de seguridad: request_uri reutilizado', detalle: { type: 'security.request_uri_reuse', request_uri: requestUri, client_id: clientId }, error: true, nota: 'Se registra para auditoría (retención mínima de 10 años).' });
     }
     return { fallo };
   }
@@ -365,7 +365,7 @@ export async function autenticar(m, sesionId, { documento, metodo }) {
   s.auth = { sub: persona.sub, authTime: reloj.segundos(), amr, nombre: persona.nombre };
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Autenticación reforzada (SCA)',
-    detalle: { documentType: 'DNI', documentNumber: documento, metodos: amr }, comprobaciones: lista, error: !coincide || !enPlazo
+    detalle: { documentType: 'DNI', documentNumber: documento, amr }, comprobaciones: lista, error: !coincide || !enPlazo
   });
   if (!enPlazo) return { ...(await responderJARM(m, s, { error: 'access_denied', error_description: 'Solicitud decaída' })), fallo: 'plazo' };
   if (!coincide) return { ...(await responderJARM(m, s, { error: 'access_denied', error_description: 'Usuario distinto del esperado' })), fallo: 'persona' };
@@ -379,7 +379,7 @@ export async function decidir(m, sesionId, { aprobar, identificadores = [] }) {
   const s = m.as.sesiones.get(sesionId);
   const revocacion = String(s.solicitud.scope).includes('grant_management_revoke');
   if (!aprobar) {
-    registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: revocacion ? 'Cancela la revocación' : 'Rechaza el consentimiento', detalle: { decision: 'rechazo' } });
+    registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: revocacion ? 'Cancela la revocación' : 'Rechaza el consentimiento', detalle: { decision: 'rejected' } });
     return responderJARM(m, s, { error: 'access_denied', error_description: 'El usuario rechazó la solicitud' });
   }
   // Solo cuentan los productos de esta entidad y de este titular (persona o empresa).
@@ -388,13 +388,13 @@ export async function decidir(m, sesionId, { aprobar, identificadores = [] }) {
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as',
     titulo: revocacion ? 'Confirma la revocación' : ({ merge: 'Aprueba la ampliación (merge)', replace: 'Aprueba el reemplazo (replace)' }[s.solicitud.grant_management_action] || 'Aprueba el consentimiento'),
-    detalle: revocacion ? { grant_id: s.solicitud.grant_id } : { cuentas_y_tarjetas: identificadores }
+    detalle: revocacion ? { grant_id: s.solicitud.grant_id, decision: 'approved' } : { decision: 'approved', identifier: identificadores }
   });
   // Cap. 8.2: 20 min desde la respuesta PAR hasta la emisión del código (salvo actuación conjunta, 8.8).
   if (!(m.opciones.conjunta && !revocacion) && reloj.ahora() - s.creado > PLAZO_SOLICITUD) {
     registro.añadir({
       tipo: 'interno', de: 'as', a: 'as', titulo: 'Solicitud decaída: 20 min sin emitir el código', error: true,
-      detalle: { request_uri: s.requestUri, transcurrido_s: Math.round((reloj.ahora() - s.creado) / 1000) },
+      detalle: { request_uri: s.requestUri, elapsed_seconds: Math.round((reloj.ahora() - s.creado) / 1000) },
       comprobaciones: [{ texto: 'Código emitido dentro de los 20 min desde la respuesta PAR', ref: 'Cap. 8.2', ok: false }],
       nota: 'Toda solicitud rechazada o decaída queda registrada para auditoría, aunque no genere grant.'
     });
@@ -408,7 +408,7 @@ export async function decidir(m, sesionId, { aprobar, identificadores = [] }) {
     };
     registro.añadir({
       tipo: 'interno', de: 'as', a: 'as', titulo: 'Actuación conjunta: solicitud pendiente de firmas',
-      detalle: { regla: '2 de 3', firmas: '1 de 2', plazo: new Date(s.conjunta.plazo).toISOString() },
+      detalle: { rule: { required: REGLA_FIRMAS.requeridas, of: REGLA_FIRMAS.de }, signatures: { collected: 1, required: REGLA_FIRMAS.requeridas }, deadline: new Date(s.conjunta.plazo).toISOString() },
       comprobaciones: [
         { texto: 'Se registran los firmantes requeridos y la regla (N-de-M)', ref: 'Cap. 8.8', ok: true },
         { texto: 'Mientras falten firmas no existe grant ni se emite token', ref: 'Cap. 8.8', ok: true },
@@ -426,7 +426,7 @@ export function avisarApoderados(m, sesionId) {
   const pendientes = s.conjunta.firmantes.filter((x) => !x.firmo).map((x) => x.nombre);
   registro.añadir({
     tipo: 'usuario', de: 'as', a: 'usuario', titulo: 'Aviso a los apoderados pendientes (canal del banco)',
-    detalle: { empresa: 'Comercial Lima SAC (ficticia)', pendientes, plazo: new Date(s.conjunta.plazo).toISOString() },
+    detalle: { company: 'Comercial Lima SAC (ficticia)', pending_signers: pendientes, deadline: new Date(s.conjunta.plazo).toISOString() },
     comprobaciones: [
       { texto: 'El mecanismo de aviso no está normado: depende de los procedimientos internos de la EPD', ref: 'Cap. 8.8', ok: true },
       { texto: 'El aviso no se envía a la ERD: la solicitud sigue sin grant ni tokens', ref: 'Cap. 8.8', ok: true }
@@ -445,7 +445,7 @@ export function autenticarFirmante(m, sesionId, nombre, documento) {
   s.conjunta.autenticado = nombre;
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Autenticación reforzada de ${nombre} (su móvil)`,
-    detalle: { firmante: nombre, documentType: 'DNI', documentNumber: documento, metodos: ['hwk', 'face', 'mfa'] },
+    detalle: { signer: nombre, documentType: 'DNI', documentNumber: documento, amr: ['hwk', 'face', 'mfa'] },
     comprobaciones: lista, error: !enPlazo
   });
   return enPlazo;
@@ -457,7 +457,7 @@ export async function rechazarFirma(m, sesionId, nombre) {
   Object.assign(s.conjunta.firmantes.find((x) => x.nombre === nombre), { rechazo: true, hora: reloj.ahora(), canal: 'App' });
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: `${nombre} rechaza firmar`, error: true,
-    detalle: { firmante: nombre, decision: 'rechazo' },
+    detalle: { signer: nombre, decision: 'rejected' },
     comprobaciones: [
       { texto: 'Política interna de la EPD (no normada): un rechazo expreso de un apoderado hace decaer la solicitud', ref: 'Cap. 8.8', ok: true },
       { texto: 'No se crea grant ni se emite token', ref: 'Cap. 8.8', ok: true }
@@ -471,7 +471,7 @@ export async function caducarConjunta(m, sesionId) {
   if (s.resuelta) return { resuelta: true };
   registro.añadir({
     tipo: 'interno', de: 'as', a: 'as', titulo: 'Solicitud decaída: plazo de 24 h vencido', error: true,
-    detalle: { firmas: `${s.conjunta.firmantes.filter((x) => x.firmo).length} de ${REGLA_FIRMAS.requeridas}` },
+    detalle: { signatures: { collected: s.conjunta.firmantes.filter((x) => x.firmo).length, required: REGLA_FIRMAS.requeridas }, deadline: new Date(s.conjunta.plazo).toISOString() },
     comprobaciones: [{ texto: 'Firmas completadas dentro de las 24 h', ref: 'Cap. 8.8', ok: false }]
   });
   return responderJARM(m, s, { error: 'access_denied', error_description: 'No se completaron las firmas requeridas en plazo' });
@@ -487,7 +487,7 @@ export async function firmar(m, sesionId, nombre) {
   ok('Firma registrada con identidad, momento y canal', 'Cap. 8.8', enPlazo);
   const hechas = s.conjunta.firmantes.filter((x) => x.firmo).length;
   ok(`Regla ${REGLA_FIRMAS.requeridas} de ${REGLA_FIRMAS.de}: ${hechas} de ${REGLA_FIRMAS.requeridas} firmas`, 'Cap. 8.8', hechas >= REGLA_FIRMAS.requeridas);
-  registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Firma de ${nombre} (su móvil)`, detalle: { firmas: `${hechas} de ${REGLA_FIRMAS.requeridas}` }, comprobaciones: lista, error: !enPlazo });
+  registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Firma de ${nombre} (su móvil)`, detalle: { signer: nombre, signatures: { collected: hechas, required: REGLA_FIRMAS.requeridas } }, comprobaciones: lista, error: !enPlazo });
   if (!enPlazo) return responderJARM(m, s, { error: 'access_denied', error_description: 'No se completaron las firmas requeridas en plazo' });
   if (hechas >= REGLA_FIRMAS.requeridas) return materializar(m, s);
   return { pendiente: true };
@@ -530,7 +530,7 @@ async function materializar(m, s) {
     registro.añadir({
       tipo: 'interno', de: 'as', a: 'as',
       titulo: r.grant_management_action === 'create' ? 'Grant materializado (Authorised)' : `Grant actualizado (${r.grant_management_action})`,
-      detalle: { grant_id: g.id, estado: g.estado, ...(antes ? { antes } : {}), authorization_details: g.ad },
+      detalle: { grant_id: g.id, status: g.estado, ...(antes ? { previous_authorization_details: antes } : {}), authorization_details: g.ad },
       comprobaciones: [
         { texto: 'Identificador único asignado al grant', ref: 'Cap. 8.4', ok: true },
         { texto: 'identifier completado con los productos elegidos por el usuario', ref: 'Cap. 7.1', ok: true },
@@ -655,7 +655,7 @@ export function consultarGrant(m, { mtls, tokenTexto, grantId }) {
   validarCliente(m, mtls, ERD.clientId, ok);
   const fallo = validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_query' }, ok);
   const g = m.as.grants.get(grantId);
-  const r = fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g).toLowerCase(), validTo: g.validTo, authorization_details: g.ad } };
+  const r = fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad } };
   if (!fallo) ok('Solo devuelve estado, alcance y vigencia: nunca datos de las cuentas', 'Cap. 8.5', true);
   http('erd', 'as', 'Consulta del grant (query)', peticion, r, { comprobaciones: lista });
   return r;
@@ -691,7 +691,7 @@ export function accederBancaEPD(m, documento) {
   const persona = PERSONAS[documento];
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Acceso a la banca móvil (canal de la EPD)',
-    detalle: { canal: `Banca móvil de ${epd(m).nombre}`, documentType: 'DNI', documentNumber: documento, metodos: ['pwd', 'face', 'mfa'] },
+    detalle: { channel: `Banca móvil de ${epd(m).nombre}`, documentType: 'DNI', documentNumber: documento, amr: ['pwd', 'face', 'mfa'] },
     comprobaciones: [
       { texto: 'Autenticación reforzada del propio canal, conforme a la normativa vigente', ref: 'Cap. 8.7 · 8.9', ok: !!persona },
       { texto: 'No es un flujo OAuth del perfil: no hay PAR, request_uri ni tokens grant_management_*', ref: 'Cap. 8.7', ok: true }
@@ -744,7 +744,7 @@ export function consultarDesdeEPD(m, grantId) {
   const g = m.as.grants.get(grantId);
   registro.añadir({
     tipo: 'interno', de: 'as', a: 'as', titulo: `Banca de la EPD → AS · consulta interna de ${g.erd}`,
-    detalle: { grant_id: g.id, estado: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad },
+    detalle: { grant_id: g.id, status: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad },
     comprobaciones: [
       { texto: 'Desde los canales de la EPD se admite consultar el grant', ref: 'Cap. 8.7', ok: true },
       { texto: 'Sin token grant_management_query: la banca usa la sesión de su propio canal (interfaz no normada)', ref: 'Cap. 8.7', ok: true }
@@ -757,12 +757,12 @@ export async function revocarDesdeEPD(m, grantId) {
   const g = m.as.grants.get(grantId);
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Confirma la revocación en la banca',
-    detalle: { grant_id: grantId, entidad: 'Finanzia (ficticia)' }
+    detalle: { grant_id: grantId, client: m.as.grants.get(grantId)?.erd || 'Finanzia (ficticia)', decision: 'revoke' }
   });
   revocar(m, g, 'la banca móvil de la EPD');
   registro.añadir({
     tipo: 'interno', de: 'as', a: 'as', titulo: 'Banca de la EPD → AS · revocación interna (interfaz no normada)',
-    detalle: { grant_id: grantId, estado: 'Revoked' },
+    detalle: { grant_id: grantId, status: 'Revoked' },
     comprobaciones: [
       { texto: 'Sin PAR ni token grant_management_revoke: solo se exigen en la revocación iniciada desde la ERD', ref: 'Cap. 8.7 · 8.9', ok: true },
       { texto: 'Desde la EPD solo se consulta y se revoca; ampliar y reemplazar los inicia la ERD', ref: 'Cap. 8.5 · 8.7', ok: true },
