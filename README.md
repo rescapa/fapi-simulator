@@ -1,0 +1,95 @@
+# Simulador FAPI 2.0 Perú
+
+**Publicado en https://rescapa.github.io/fapi-simulator/**
+
+Simulador visual de los flujos del Perfil de Seguridad FAPI 2.0 del Sistema de Finanzas Abiertas del Perú: **PAR, RAR y Grant Management**. Muestra a la vez la parte funcional (un móvil con la app de la ERD y la del banco) y la técnica (diagrama de secuencia, peticiones HTTP, JWT decodificados, comprobaciones con su capítulo y relojes).
+
+Normativa de referencia: `20261124 - Entregable 1 (V3) - Perfil de Seguridad FAPI 2.0.md` (carpeta superior). Estilos: `guia-estilos-MBC.md`.
+
+## Cómo usarlo
+
+- **En local:** desde esta carpeta, `python servidor.py` (igual que `python -m http.server 8765`, pero sin caché) y abrir `http://localhost:8765/`. Los módulos ES no funcionan abriendo el archivo con doble clic.
+- **En GitHub Pages:** el repositorio `rescapa/fapi-simulator` publica la rama `main` desde la raíz (sin compilación; `.nojekyll` evita el procesado de Jekyll). Cada `git push` a `main` actualiza la web en uno o dos minutos. El dominio `rescapa.github.io` debe estar en los *Hostnames* del widget de Turnstile.
+- Se entra por una **portada** con tres columnas según quién actúa (dar un consentimiento, gestionar desde Finanzia, gestionar desde el banco) y, plegado debajo, «Probar errores». Cada opción es independiente y se abre en el simulador.
+- La barra del simulador es una sola fila: Inicio, opción actual, progreso de pasos y Anterior / Siguiente / Reiniciar. «Ajustes» reúne el escenario de error, «Partir de» (Ejemplo o Los míos), «Vaciar» y dónde se ejecuta el banco. Si hay un escenario de error activo, la barra lo indica.
+- Enlace directo a una opción y escenario: `#alta/uri-caducado`, `#revocar-erd/normal`, etc. `#inicio` (o sin `#`) abre la portada.
+- Teclado: flecha derecha avanza y flecha izquierda retrocede. «Modo presentación» oculta el panel técnico y amplía el móvil.
+- En las opciones de gestión, «Consentimientos de partida» elige entre **De ejemplo** (uno por entidad, autorizado hace 40 días) y **Los míos**: todos los creados en «Alta» o «Actuación conjunta» (hasta 12, en cualquier entidad y de Lucía o de su empresa), con los cambios posteriores. «Vaciar los míos» los borra.
+  - Desde Finanzia, «Mis bancos» lista esos consentimientos y la usuaria elige cuál consultar, ampliar, reemplazar o revocar (los tres últimos, solo si está autorizado).
+  - Desde la banca, el primer paso es elegir la entidad: cada banca muestra solo los consentimientos dados en ella, junto a los de otras apps ficticias.
+  - Los cambios (ampliar, reemplazar, revocar desde Finanzia o desde la banca) se guardan sobre cada consentimiento: en este navegador en local, y como copias del mundo en Supabase con el banco en la nube.
+
+## Entidades y datos dinámicos
+
+En el primer paso del alta la usuaria elige su entidad entre las tres habilitadas en el Directorio (`core/entidades.js`). Desde ahí todo es de esa entidad: Directorio, metadata, issuer y URL del AS, clave de firma (un `kid` por entidad), `sub` de la usuaria, productos, saldos, movimientos y límites.
+
+| Entidad | Tipo | Productos de Lucía | Productos de Comercial Lima SAC | Particularidad |
+|---|---|---|---|---|
+| Banco Andino | Banco | Ahorros, Corriente (con sobregiro), CTS, Visa Clásica | Corriente empresarial, Recaudadora, Visa Empresarial | — |
+| Caja Sol | Caja municipal | Ahorro Sol, Depósito a plazo, CTS, Mastercard Sol | Corriente MYPE, Mastercard Negocios | — |
+| Financiera Inti | Financiera | Ahorro Inti, CTS | Cuenta negocio | No emite tarjetas: su AS solo publica el type de cuentas y Finanzia adapta la solicitud RAR y la finalidad |
+
+Los productos que se ofrecen dependen del titular (persona en el alta, empresa en la actuación conjunta) y el AS solo acepta identificadores de esa entidad y ese titular. Las APIs devuelven los datos de los productos consentidos, y Finanzia solo llama a las de los tipos consentidos.
+
+
+## Banco en la nube (Supabase)
+
+Si `config.js` tiene la configuración de Supabase, el AS y el RS de Banco Andino se ejecutan en la Edge Function `banco` y no en el navegador. La cabecera indica el modo («Banco en la nube» o «Banco en este navegador») y permite cambiarlo. Sin conexión, sin configuración o si algo falla, el simulador funciona entero en local.
+
+- **Mismo código:** la función ejecuta el mismo `core/sfa.js` que el modo local. Cada simulación es un «mundo» (fila de `mundos`) con el estado del AS en JSON; la función lo carga, ejecuta la operación y lo guarda (con control de versión por si dos dispositivos escriben a la vez).
+- **Claves:** las claves privadas ES256 de los tres AS son un secreto de la función (`AS_JWK`, una por entidad) y no llegan al navegador, que las verifica con `/functions/v1/banco/jwks`. Las de Finanzia (ERD) viven en el navegador, como en un cliente real, y se registran en el mundo al crearlo, como en el Directorio.
+- **Reloj simulado:** el desfase lo fija el navegador de quien creó la simulación y lo usan también los demás dispositivos.
+- **Firma desde un móvil real:** en «Actuación conjunta», tras la firma de Lucía, «Firmar desde un móvil real» genera un enlace de un solo uso con código QR (`firma.html`). Jorge se autentica y firma desde su móvil; la simulación de Lucía lo recibe por Realtime (tabla `acciones`) y sigue sola.
+- **Acceso:** sesión anónima de Supabase protegida con Cloudflare Turnstile. La función comprueba que cada mundo es de quien lo usa; el navegador no tiene permisos sobre `mundos` y solo puede leer las `acciones` de sus mundos (RLS). Los mundos sin uso se borran a los 7 días y los usuarios anónimos a los 14 (pg_cron).
+
+Puesta en marcha (una vez):
+
+1. En Supabase, *SQL Editor*: ejecutar `supabase/esquema.sql`.
+2. *Authentication → Sign In / Providers*: activar *Allow anonymous sign-ins*. *Attack Protection*: CAPTCHA con Turnstile y su Secret Key.
+3. En Cloudflare Turnstile, añadir a los *Hostnames* del widget el dominio donde se publique el simulador (y `localhost` para pruebas).
+4. `npx supabase login` y, desde esta carpeta, `node supabase/desplegar.mjs --clave` (genera las claves de los AS y despliega la función). Para desplegar cambios de `core/` sin cambiar las claves: `node supabase/desplegar.mjs`.
+
+## Opciones
+
+| Grupo | Opción (ruta) | Escenarios de error |
+|---|---|---|
+| Dar un consentimiento | Alta del consentimiento (`alta`): PAR + RAR + SCA + JARM + PKCE | request_uri caducado o reutilizado, persona distinta a `sfa_user`, cliente sin rol ERD, `validTo` excesivo, PKCE erróneo, código caducado, certificado distinto, sin firma HTTP |
+| Dar un consentimiento | Actuación conjunta (`conjunta`): 2 de 3, 24 h, dos móviles | un apoderado rechaza la firma, firmas fuera de plazo |
+| Gestionar desde Finanzia | Consultar en Finanzia (`consulta-erd`): query | — |
+| Gestionar desde Finanzia | Ampliar (`ampliar`): merge | — |
+| Gestionar desde Finanzia | Reemplazar (`reemplazar`): replace | — |
+| Gestionar desde Finanzia | Revocar desde Finanzia (`revocar-erd`) | `offline_access` junto con `grant_management_revoke` |
+| Gestionar desde el banco | Consultar en la banca (`consulta-epd`): todas las apps, en los tres estados | — |
+| Gestionar desde el banco | Revocar desde la banca (`revocar-epd`) | — |
+
+La portada lista además todos los escenarios de error, agrupados por el control que demuestran.
+
+Las opciones de gestión parten de un consentimiento autorizado hace 40 días, creado al inicio de forma silenciosa con los mismos controles del alta (el reloj simulado retrocede durante el alta). Por eso su access token ya ha caducado y la ERD lo renueva con el refresh token antes de consultar el grant, y el panel «Estado» solo muestra los plazos de la solicitud en curso en esa opción. Las de la banca añaden consentimientos con otras apps ficticias: uno autorizado, uno revocado y uno expirado.
+
+## Qué es real y qué es simulado
+
+| Real (Web Crypto) | Simulado |
+|---|---|
+| Firmas PS256 (ERD) y ES256 (AS) del request object, JARM, ID Token, access token y eventos | mTLS: no es posible desde un navegador. Se usa la huella SHA-256 real de un certificado ficticio y se compara con `cnf` |
+| PKCE S256, `Content-Digest` y firma de mensajes HTTP (RFC 9421 simplificada) | La red: en local, todos los actores viven en el navegador; con el banco en la nube, AS y RS corren en una Edge Function, pero Directorio y ERD siguen en el navegador |
+| Validaciones del AS y del RS según los capítulos 4 a 8, 11 y el Anexo 4 | El paso del tiempo: un reloj simulado puede adelantarse para provocar caducidades |
+
+## Estructura
+
+```
+index.html            simulador (armazón B: diagrama vivo)
+firma.html            móvil real del segundo apoderado (actuación conjunta con el banco en la nube)
+config.js             configuración pública de Supabase y Turnstile (null = solo local)
+supabase/             Edge Function «banco», esquema SQL y script de despliegue
+assets/               tokens, capa común e iconos MBC (provisionales)
+core/                 dominio: Directorio, AS, RS, cliente ERD, cripto, catálogos del Anexo 1
+app/                  interfaz: flujos y pantallas, motor de pasos, estilos
+prototipos/           galería de prototipos: pantallas de cada paso (index.html) y cabecera, portada y barra (interfaz.html)
+docs/                 propuesta de prototipos
+```
+
+## Pendiente
+
+- Sustituir `assets/mbc-tokens.css`, `mbc-ui.css` y `mbc-iconos.js` por los oficiales de `jlemaclg/Open-Business-Tool`.
+- Revocación en dos dispositivos (Finanzia en una pantalla y la banca en otra), con el mismo mecanismo que la firma conjunta.
+- Publicar el simulador (GitHub Pages o Cloudflare Pages) y añadir ese dominio a Turnstile.

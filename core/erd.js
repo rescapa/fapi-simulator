@@ -1,0 +1,327 @@
+// Cliente OAuth de la ERD (Finanzia, ficticia).
+import { registro, comprobador } from './registro.js';
+import { reloj } from './reloj.js';
+import { firmarJWT, verificarJWT, decodificarJWT, pkce, firmarMensaje } from './cripto.js';
+import { uuid, aleatorio, b64url, formulario, inicioDelDia, sumarMeses } from './util.js';
+import { CUENTAS, TARJETAS, ACR, AMR } from './catalogo.js';
+import { ERD, DIRECTORIO, metadataAS, estadoGrant, epd, perfil } from './sfa.js';
+import { entidad, nombreEntidad } from './entidades.js';
+import { AS, partirDePropio as copiarPropio } from './banco.js';
+
+export const FINALIDAD = 'Evaluar tu solicitud de préstamo personal con tus saldos, movimientos y líneas de tarjeta.';
+const FINALIDAD_CUENTAS = 'Evaluar tu solicitud de préstamo personal con tus saldos y movimientos.';
+export const SCOPE_ALTA = 'openid offline_access grant_management_query';
+
+const nota = (titulo, texto) => registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo, nota: texto });
+
+async function cabeceras(ctx, metodo, url, cuerpo, firmar = true) {
+  const base = { 'x-fapi-interaction-id': uuid() };
+  if (cuerpo) base['Content-Type'] = 'application/x-www-form-urlencoded';
+  return firmar ? { ...base, ...(await firmarMensaje(metodo, url, cuerpo, ctx.m.k.erd)) } : base;
+}
+
+export function nuevoContexto(m) {
+  return {
+    m,
+    dni: '45678912',
+    seleccion: new Set(entidad(m.banco).preseleccion[perfil(m)]),
+    tokens: null
+  };
+}
+
+// ---------- Elección de la entidad ----------
+// La usuaria elige su banco en Finanzia: a partir de aquí todo (Directorio, metadata, AS, RS,
+// productos y datos) es el de esa entidad.
+export async function elegirEntidad(ctx, clave) {
+  const r = await AS.elegirEntidad(ctx.m, clave);
+  if (r?.error) throw new Error(`No se pudo elegir la entidad: ${r.error}`);
+  ctx.m.banco = clave;
+  ctx.seleccion = new Set(entidad(clave).preseleccion[perfil(ctx.m)]);
+}
+
+// ---------- Descubrimiento (Cap. 2.4) ----------
+export async function descubrir(ctx) {
+  const EPD = epd(ctx.m);
+  const p = ctx.m.directorio[epd(ctx.m).id];
+  registro.añadir({
+    tipo: 'http', de: 'erd', a: 'dir', titulo: 'Consulta al Directorio de participantes',
+    peticion: { metodo: 'GET', url: `${DIRECTORIO}/participantes/${EPD.id}`, mtls: ctx.m.huellaErd },
+    respuesta: { estado: 200, cuerpo: { participantId: EPD.id, nombre: nombreEntidad(EPD), roles: p.roles, estado: p.estado, issuer: p.issuer, metadata: p.metadata, jwks_uri: p.jwksUri } },
+    comprobaciones: [{ texto: 'Participante habilitado con rol EPD', ref: 'Cap. 2.3.1', ok: p.estado === 'Habilitado' && p.roles.includes('EPD') }]
+  });
+  const meta = metadataAS(ctx.m);
+  registro.añadir({
+    tipo: 'http', de: 'erd', a: 'as', titulo: 'Metadata del AS (RFC 8414)',
+    peticion: { metodo: 'GET', url: p.metadata }, respuesta: { estado: 200, cuerpo: meta },
+    comprobaciones: [
+      { texto: 'issuer de la metadata = issuer registrado en el Directorio', ref: 'Cap. 2.4', ok: meta.issuer === p.issuer },
+      { texto: 'Se usarán los mtls_endpoint_aliases para PAR, token y grants', ref: 'Cap. 2.4 · RFC 8705 §5', ok: true },
+      { texto: 'Publica acr_values_supported y claims_supported con acr y amr', ref: 'Cap. 2.4', ok: meta.claims_supported.includes('acr') },
+      { texto: `authorization_details_types_supported: ${meta.authorization_details_types_supported.join(', ')}`, ref: 'Cap. 7 · RFC 9396 §10', ok: true }
+    ]
+  });
+  ctx.metadata = meta;
+}
+
+// ---------- RAR ----------
+// Finanzia solo pide los types que el AS publica en su metadata (Financiera Inti no emite tarjetas).
+export function adAlta(ctx) {
+  const tipos = ctx.metadata?.authorization_details_types_supported || epd(ctx.m).tipos;
+  const desde = inicioDelDia(reloj.ahora());
+  const hasta = sumarMeses(desde, ctx.m.escenario === 'vigencia-excesiva' ? 18 : 6);
+  // La finalidad literal describe solo lo que se pide (sin tarjetas si la entidad no las emite).
+  const detalle = tipos.includes(TARJETAS) ? FINALIDAD : FINALIDAD_CUENTAS;
+  const base = { purpose: { code: 'BAN-01', detail: detalle }, recurringIndicator: true, frequency: 'FREQ=WEEKLY;INTERVAL=1', validFrom: desde, validTo: hasta };
+  return [
+    { type: CUENTAS, ...base, actions: ['ReadAccountList', 'ReadAccountBalances', 'ReadAccountTransactions'] },
+    { type: TARJETAS, ...base, actions: ['ReadCreditCardList', 'ReadCreditCardLimits'] }
+  ].filter((o) => tipos.includes(o.type));
+}
+
+// ---------- PAR (Cap. 5) ----------
+export async function solicitar(ctx, { accion, grantId, ad, scope }) {
+  const ahora = reloj.segundos();
+  const { verificador, reto } = await pkce();
+  ctx.verificador = verificador;
+  ctx.state = b64url(aleatorio(9));
+  const r = {
+    iss: ERD.clientId, aud: epd(ctx.m).issuer, iat: ahora, nbf: ahora, exp: ahora + 300, jti: uuid(),
+    client_id: ERD.clientId, response_type: 'code', response_mode: 'jwt', redirect_uri: ERD.redirectUri,
+    scope, code_challenge: reto, code_challenge_method: 'S256', state: ctx.state,
+    ...(accion ? { grant_management_action: accion } : {}),
+    ...(grantId ? { grant_id: grantId } : {}),
+    sfa_user: { documentType: 'DNI', documentNumber: ctx.dni },
+    ...(ad ? { authorization_details: ad } : {})
+  };
+  const request = await firmarJWT({ typ: 'oauth-authz-req+jwt' }, r, ctx.m.k.erd);
+  const cuerpo = { client_id: ERD.clientId, request };
+  const url = `${epd(ctx.m).mtls}/par`;
+  const res = await AS.par(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) });
+  ctx.requestUri = res.estado === 201 ? res.cuerpo.request_uri : null;
+  return res;
+}
+
+export function redirigir(ctx) {
+  const url = `${epd(ctx.m).issuer}/authorize?client_id=${ERD.clientId}&request_uri=${encodeURIComponent(ctx.requestUri)}`;
+  registro.añadir({
+    tipo: 'http', de: 'erd', a: 'usuario', titulo: 'Redirección del navegador al banco',
+    respuesta: { estado: 303, cabeceras: { Location: url }, cuerpo: '' },
+    comprobaciones: [
+      { texto: 'La URL solo lleva client_id y request_uri', ref: 'Cap. 5.3', ok: true },
+      { texto: 'Ni alcance, ni authorization_details, ni redirect_uri, ni DNI pasan por el navegador', ref: 'Cap. 5.3', ok: true }
+    ]
+  });
+  ctx.urlAutorizacion = url;
+  return url;
+}
+
+export async function abrirBanco(ctx) {
+  const m = ctx.m;
+  if (m.escenario === 'uri-caducado') {
+    reloj.avanzar(91);
+    nota('Pasan 91 s antes de abrir el enlace (reloj simulado)', 'El request_uri vive 90 s desde la respuesta PAR.');
+  }
+  const r = await AS.autorizar(m, { clientId: ERD.clientId, requestUri: ctx.requestUri });
+  if (r.fallo) return r;
+  ctx.sesionId = r.sesion.id;
+  if (m.escenario === 'uri-reutilizado') {
+    nota('El mismo enlace se abre otra vez (por ejemplo, desde el historial)', 'Un request_uri ya consumido no puede reutilizarse.');
+    return { ...(await AS.autorizar(m, { clientId: ERD.clientId, requestUri: ctx.requestUri })), reutilizado: true };
+  }
+  return r;
+}
+
+export async function entrarEnBanco(ctx, documento, metodo = 'web') {
+  return AS.autenticar(ctx.m, ctx.sesionId, { documento, metodo });
+}
+
+export async function aprobar(ctx, aprobado = true) {
+  return AS.decidir(ctx.m, ctx.sesionId, { aprobar: aprobado, identificadores: [...ctx.seleccion] });
+}
+
+// ---------- JARM (Cap. 4.2) ----------
+export async function recibirJARM(ctx, jarm) {
+  const { lista, ok } = comprobador();
+  const v = await verificarJWT(jarm, ctx.m.directorio[epd(ctx.m).id].clave);
+  const c = v.contenido || {};
+  ok('Firma del JARM con la clave del jwks_uri del AS', 'Cap. 4.2', v.ok);
+  ok('iss = issuer del AS registrado en el Directorio (anti mix-up)', 'RFC 9207 · Cap. 3.3', c.iss === epd(ctx.m).issuer);
+  ok('aud = client_id de la ERD', 'Cap. 4.2', c.aud === ERD.clientId);
+  ok('exp vigente', 'Cap. 4.2', c.exp > reloj.segundos());
+  ok('state coincide con el enviado (integridad de sesión)', 'Cap. 3.2', c.state === ctx.state);
+  const valido = lista.every((x) => x.ok);
+  registro.añadir({
+    tipo: 'interno', de: 'erd', a: 'erd', titulo: 'La ERD valida la respuesta JARM',
+    jwts: [{ etiqueta: 'Respuesta JARM', token: jarm, verificado: v.ok }],
+    detalle: c.error ? { error: c.error, error_description: c.error_description } : { code: c.code },
+    comprobaciones: lista, error: !valido || !!c.error
+  });
+  if (!valido) return { error: 'jarm_invalido' };
+  return c.error ? { error: c.error, descripcion: c.error_description } : { code: c.code };
+}
+
+// ---------- Token (Cap. 8.4) ----------
+async function validarIdToken(ctx, idToken) {
+  const { lista, ok } = comprobador();
+  const v = await verificarJWT(idToken, ctx.m.directorio[epd(ctx.m).id].clave);
+  const c = v.contenido || {};
+  ok('Firma del ID Token con la clave del AS', 'Cap. 4.2', v.ok);
+  ok('iss y aud correctos', 'OIDC Core §3.1.3.7', c.iss === epd(ctx.m).issuer && c.aud === ERD.clientId);
+  ok(`acr = ${ACR}`, 'Cap. 8.9 · Anexo 1 · 6', c.acr === ACR);
+  ok(`amr con métodos válidos: ${(c.amr || []).map((x) => AMR[x] || x).join(', ')}`, 'Anexo 1 · 6.2', Array.isArray(c.amr) && c.amr.every((x) => AMR[x]));
+  registro.añadir({ tipo: 'interno', de: 'erd', a: 'erd', titulo: 'La ERD valida el ID Token (acr y amr)', jwts: [{ etiqueta: 'ID Token', token: idToken, verificado: v.ok }], comprobaciones: lista, error: !lista.every((x) => x.ok) });
+  return lista.every((x) => x.ok);
+}
+
+export async function canjear(ctx, code, destino = 'tokens') {
+  const m = ctx.m;
+  if (m.escenario === 'codigo-caducado') {
+    reloj.avanzar(61);
+    nota('Pasan 61 s antes del canje (reloj simulado)', 'El código de autorización vive 60 s.');
+  }
+  const verificador = m.escenario === 'pkce-erroneo' ? `${ctx.verificador.slice(0, -6)}XXXXXX` : ctx.verificador;
+  const cuerpo = { grant_type: 'authorization_code', code, redirect_uri: ERD.redirectUri, code_verifier: verificador, client_id: ERD.clientId };
+  const url = `${epd(ctx.m).mtls}/token`;
+  const r = await AS.token(m, { mtls: m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) });
+  if (r.estado !== 200) return r;
+  if (destino === 'tokens' && ctx.tokens?.refresh && r.cuerpo.refresh_token) ctx.refreshAnterior = ctx.tokens.refresh;
+  ctx[destino] = {
+    access: r.cuerpo.access_token, id: r.cuerpo.id_token,
+    refresh: r.cuerpo.refresh_token, grantId: r.cuerpo.grant_id || ctx.tokens?.grantId
+  };
+  // La respuesta del token trae el alcance vigente del grant (Cap. 8.4): la ficha de la ERD se actualiza con él.
+  if (destino === 'tokens' && r.cuerpo.authorization_details) ctx.consulta = { grant_id: r.cuerpo.grant_id, authorization_details: r.cuerpo.authorization_details };
+  await validarIdToken(ctx, r.cuerpo.id_token);
+  return r;
+}
+
+export async function renovar(ctx, refresh = ctx.tokens?.refresh) {
+  const cuerpo = { grant_type: 'refresh_token', refresh_token: refresh, client_id: ERD.clientId };
+  const url = `${epd(ctx.m).mtls}/token`;
+  const r = await AS.token(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) });
+  // El access token nuevo sustituye al anterior (Cap. 8.6), salvo en la demostración con un refresh antiguo.
+  if (r.estado === 200 && refresh === ctx.tokens?.refresh) ctx.tokens.access = r.cuerpo.access_token;
+  return r;
+}
+
+export function accessVigente(ctx, t = ctx.tokens?.access) {
+  try { return !!t && decodificarJWT(t).contenido.exp * 1000 > reloj.ahora(); } catch { return false; }
+}
+
+// Antes de llamar al AS o al RS, la ERD renueva el access token si caducó (600 s).
+export async function asegurarAccess(ctx) {
+  if (accessVigente(ctx) || !ctx.tokens?.refresh) return null;
+  nota('El access token de Finanzia ha caducado (600 s)', 'Finanzia lo renueva con el refresh token, sin intervención de la usuaria (Cap. 8.6). El refresh token no rota.');
+  return renovar(ctx);
+}
+
+// ---------- APIs (Cap. 6.2 y 7.1.1) ----------
+export async function api(ctx, ruta, tokenTexto = ctx.tokens?.access) {
+  const m = ctx.m;
+  const url = `${epd(ctx.m).api}${ruta}`;
+  const mtls = m.escenario === 'cert-distinto' ? m.huellaOtro : m.huellaErd;
+  const cab = { Authorization: 'Bearer eyJ…', ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http')) };
+  return AS.llamarRS(m, { mtls, tokenTexto, ruta, cabeceras: cab });
+}
+
+export async function cargarDatos(ctx) {
+  const datos = { cuentas: [], tarjetas: [] };
+  const lista = await api(ctx, '/accounts/v1/accounts');
+  if (lista.estado !== 200) return { error: lista };
+  for (const c of lista.cuerpo.data) {
+    const s = await api(ctx, `/accounts/v1/accounts/${c.accountId}/balances`);
+    if (s.estado !== 200) return { error: s };
+    datos.cuentas.push({ id: c.accountId, saldo: Number(s.cuerpo.data.available.amount) });
+  }
+  // Solo se llama a las APIs de lo consentido: la respuesta del token trae el alcance del grant.
+  const consentidos = (ctx.consulta?.authorization_details || []).map((o) => o.type);
+  const tarjetas = consentidos.includes(TARJETAS) ? await api(ctx, '/credit-card-accounts/v1/accounts') : null;
+  if (tarjetas?.estado === 200) {
+    for (const t of tarjetas.cuerpo.data) {
+      const l = await api(ctx, `/credit-card-accounts/v1/accounts/${t.creditCardAccountId}/limits`);
+      if (l.estado === 200) datos.tarjetas.push({ id: t.creditCardAccountId, disponible: Number(l.cuerpo.data.available.amount), linea: Number(l.cuerpo.data.approved.amount) });
+    }
+  }
+  ctx.datos = datos;
+  return { datos };
+}
+
+// ---------- Grant Management ----------
+export function iniciarSesionERD(ctx) {
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'erd', titulo: 'Inicio de sesión en la app de Finanzia',
+    detalle: { usuario: 'lucia.ramos@correo.pe (ficticio)', metodo: 'face' },
+    comprobaciones: [
+      { texto: 'Acceso propio de la ERD: no forma parte del perfil FAPI ni se comunica al banco', ref: 'Cap. 1.1', ok: true },
+      { texto: 'Para consultar el grant no hace falta autenticar a la usuaria ante el banco', ref: 'Cap. 8.5', ok: true }
+    ]
+  });
+}
+export async function consultar(ctx) {
+  ctx.renovado = !!(await asegurarAccess(ctx)) || ctx.renovado;
+  const r = await AS.consultarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId: ctx.tokens.grantId });
+  if (r.estado === 200) ctx.consulta = r.cuerpo;
+  return r;
+}
+
+export function revocar(ctx) {
+  return AS.revocarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.revocacion.access, grantId: ctx.tokens.grantId });
+}
+
+// ---------- Precondición: alta silenciosa con los mismos controles ----------
+// El alta se ejecuta en el pasado: así el grant, sus tokens y sus plazos tienen la antigüedad real
+// de un consentimiento previo y no parecen recién creados.
+export const ANTIGUEDAD_DIAS = 40;
+
+export async function sembrar(ctx) {
+  const m = ctx.m;
+  const escenario = m.escenario;
+  m.escenario = 'normal';
+  registro.silenciar(true);
+  reloj.avanzar(-ANTIGUEDAD_DIAS * 86400);
+  try {
+    await descubrir(ctx);
+    ctx.ad = adAlta(ctx);
+    await solicitar(ctx, { accion: 'create', ad: ctx.ad, scope: SCOPE_ALTA });
+    await abrirBanco(ctx);
+    await entrarEnBanco(ctx, ctx.dni);
+    const { jarm } = await aprobar(ctx);
+    const { code } = await recibirJARM(ctx, jarm);
+    await canjear(ctx, code);
+  } finally {
+    reloj.avanzar(ANTIGUEDAD_DIAS * 86400);
+    registro.silenciar(false);
+    m.escenario = escenario;
+  }
+  // Los plazos de aquella solicitud (request_uri, 20 min, código) ya no pertenecen a esta sección.
+  await AS.olvidarUltimo(m);
+  ctx.consulta = null;
+  const g = m.as.grants.get(ctx.tokens.grantId);
+  registro.añadir({
+    tipo: 'nota', de: 'erd', a: 'as', titulo: `Precondición: consentimiento autorizado hace ${ANTIGUEDAD_DIAS} días (alta)`,
+    detalle: {
+      grant_id: g.id, estado: estadoGrant(g), creado: new Date(g.creado).toISOString(), validTo: g.validTo,
+      access_token: 'caducado (600 s)', refresh_token: 'vigente hasta validTo', authorization_details: g.ad
+    },
+    nota: `Para centrarse en este flujo, el alta se ejecutó de forma silenciosa, con los mismos controles reales, hace ${ANTIGUEDAD_DIAS} días. Su access token caducó hace tiempo; Finanzia conserva el refresh token.`
+  });
+}
+
+// ---------- Precondición alternativa: uno de los consentimientos que la usuaria creó ----------
+export async function partirDePropio(ctx) {
+  const p = ctx.propio;
+  await copiarPropio(ctx.m, p);
+  await AS.olvidarUltimo(ctx.m);
+  ctx.tokens = structuredClone(p.tokens);
+  ctx.seleccion = new Set(p.seleccion);
+  ctx.consulta = null;
+  const g = ctx.m.as.grants.get(ctx.tokens.grantId);
+  registro.añadir({
+    tipo: 'nota', de: 'erd', a: 'as', titulo: `Consentimiento elegido: ${epd(ctx.m).nombre}${perfil(ctx.m) === 'empresa' ? ' · Comercial Lima SAC' : ''}`,
+    detalle: {
+      grant_id: g.id, estado: estadoGrant(g), creado: new Date(g.creado).toISOString(), validTo: g.validTo,
+      access_token: accessVigente(ctx) ? 'vigente' : 'caducado (600 s)', authorization_details: g.ad
+    },
+    nota: 'Es uno de los consentimientos que creaste en el simulador, con los cambios que le hayas hecho después, y no uno de ejemplo.'
+  });
+}

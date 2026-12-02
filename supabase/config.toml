@@ -1,0 +1,5 @@
+project_id = "fapi-simulador"
+
+# La función valida ella misma la sesión (anónima) con auth.getUser y sirve /jwks sin sesión.
+[functions.banco]
+verify_jwt = false

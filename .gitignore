@@ -1,0 +1,8 @@
+# CLI de Supabase (estado local del enlace con el proyecto)
+supabase/.temp/
+# Copia generada por supabase/desplegar.mjs desde core/
+supabase/functions/_shared/
+# Herramientas locales
+.playwright-mcp/
+node_modules/
+__pycache__/

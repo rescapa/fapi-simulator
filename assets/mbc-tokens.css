@@ -1,0 +1,78 @@
+/*
+  Tokens de identidad MBC — versión PROVISIONAL.
+  Valores tomados de guia-estilos-MBC.md. Sustituir por el archivo oficial
+  de jlemaclg/Open-Business-Tool (assets/mbc-tokens.css) cuando esté disponible.
+  Los tokens --code-* son propios del simulador (panel técnico).
+*/
+:root {
+  /* Marca */
+  --mbc-navy: #003478;
+  --mbc-navy-deep: #001F4D;
+  --mbc-electric: #147AFF;
+  --mbc-electric-soft: #E7F1FF;
+  --mbc-ceramic: #E3E2DA;
+  --mbc-white: #FFFFFF;
+  --mbc-black: #000000;
+
+  /* Interfaz */
+  --bg: #F3F5F9;
+  --panel: #FFFFFF;
+  --text: #101B33;
+  --text-dim: rgb(16 27 51 / 62%);
+  --text-faint: rgb(16 27 51 / 42%);
+  --line: rgb(16 27 51 / 12%);
+
+  /* Estado */
+  --ok: #0F9D58;
+  --ok-soft: #E6F6EC;
+  --bad: #D93025;
+  --bad-soft: #FCE8E6;
+  --warn: #E8A400;
+  --warn-soft: #FFF4D6;
+  --warn-text: #9A6B00;
+
+  /* Datos */
+  --data-1: #147AFF;
+  --data-2: #44B757;
+  --data-3: #8661F5;
+  --data-4: #E56813;
+  --data-5: #00B0BD;
+
+  /* Código (panel técnico oscuro) */
+  --code-bg: #001F4D;
+  --code-text: #E7F1FF;
+  --code-key: #7FB6FF;
+  --code-str: #9EE0AE;
+  --code-num: #FFD27A;
+
+  /* Sombras y veladuras */
+  --sombra: rgb(16 27 51 / 12%);
+  --sombra-fuerte: rgb(16 27 51 / 18%);
+  --velo: rgb(16 27 51 / 40%);
+
+  /* Tipografía */
+  --font: "Montserrat", system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  --t-1: 11px;
+  --t-2: 12px;
+  --t-3: 13px;
+  --t-4: 14px;
+  --t-5: 16px;
+  --t-6: 20px;
+  --t-7: 26px;
+
+  /* Espacio */
+  --e-1: 4px;
+  --e-2: 8px;
+  --e-3: 12px;
+  --e-4: 16px;
+  --e-5: 24px;
+  --e-6: 32px;
+
+  /* Forma */
+  --radius-lg: 20px;
+  --radius: 14px;
+  --radius-sm: 10px;
+  --pill: 20px;
+  --maxw: 1240px;
+}

@@ -1,0 +1,842 @@
+// Mundo simulado del SFA: Directorio, Authorization Server (AS) y Resource Server (RS) de la EPD.
+// Todas las entidades y datos son ficticios.
+import { registro, comprobador } from './registro.js';
+import { reloj } from './reloj.js';
+import { generarClaves, firmarJWT, verificarJWT, decodificarJWT, huellaCertificado, verificarMensaje } from './cripto.js';
+import { aleatorio, uuid, sha256, b64url, sumarMeses, formulario } from './util.js';
+import { TYPES, ACTIONS, FINALIDADES, RUTAS, CUENTAS, TARJETAS, ACR } from './catalogo.js';
+import { ENTIDADES, CLAVES_ENTIDAD, entidad, urls, kidAS, producto, productosDe } from './entidades.js';
+
+export { producto, productosDe };
+export const DIRECTORIO = 'https://directorio.sfa.gob.pe';
+
+export const ERD = {
+  id: 'PE-ERD-000112',
+  nombre: 'Finanzia',
+  clientId: 'eb58759b-4a77-4eea-be0c-aa2dd28f4521',
+  redirectUri: 'https://app.finanzia.pe/callback',
+  eventos: 'https://notificaciones.finanzia.pe/eventos',
+  subjectDN: 'CN=finanzia-mtls, O=Finanzia SAC (ficticia), C=PE',
+  jwksUri: 'https://finanzia.pe/.well-known/jwks.json'
+};
+
+// Entidad (EPD) de esta simulación: la que la usuaria eligió en Finanzia. Cada una tiene su
+// propio AS, con su issuer, sus claves y un sub distinto para la misma persona.
+export const epd = (m) => ({ ...entidad(m.banco), ...urls(entidad(m.banco)) });
+// Titular de los productos: el del consentimiento restaurado o, si no, el de la opción (empresa en la conjunta).
+export const perfil = (m) => m.perfil || (m.opciones.conjunta ? 'empresa' : 'persona');
+const claveAS = (m) => m.k.as[m.banco] || m.k.as.andino;
+
+export const PERSONAS = {
+  45678912: { nombre: 'Lucía Ramos' },
+  40112233: { nombre: 'Jorge Paz' },
+  41234567: { nombre: 'Otra persona' }
+};
+export const subDe = (m, documento) => entidad(m.banco).subs[documento];
+
+// Antes de la primera solicitud, la ERD elige con qué entidad conecta.
+export function elegirEntidad(m, clave) {
+  if (!ENTIDADES[clave]) return { error: 'entidad_desconocida' };
+  if (m.as.par.size) return { error: 'solicitud_en_curso' };
+  m.banco = clave;
+  return { banco: clave };
+}
+
+const NOTA_CONJUNTA = 'No normado: el perfil no define cómo llega esta respuesta al navegador de quien inició la solicitud tras una firma asíncrona (pueden pasar hasta 24 h). El simulador supone que su sesión sigue abierta.';
+
+export const FIRMANTES = ['Lucía Ramos', 'Jorge Paz', 'Ana Quispe'];
+export const REGLA_FIRMAS = { requeridas: 2, de: 3 };
+
+const PLAZO_REQUEST_URI = 90_000;
+const PLAZO_CODIGO = 60_000;
+const PLAZO_SOLICITUD = 20 * 60_000;
+const PLAZO_FIRMAS = 24 * 3600_000;
+const VIDA_ACCESS = 600;
+
+export const KID_ERD = 'sig-erd-2026-09';
+export const KID_AS = kidAS('andino');
+
+// Claves de la ERD y certificados ficticios: viven en el navegador (la ERD es el cliente).
+export async function clavesERD() {
+  return {
+    erd: await generarClaves('PS256', KID_ERD),
+    huellaErd: await huellaCertificado(aleatorio(320)),
+    huellaOtro: await huellaCertificado(aleatorio(320))
+  };
+}
+
+// Claves de los AS de todas las entidades: { andino: clave, sol: clave, inti: clave }.
+export async function clavesAS() {
+  const k = {};
+  for (const c of CLAVES_ENTIDAD) k[c] = await generarClaves('ES256', kidAS(c));
+  return k;
+}
+
+// Modo local: todo el mundo en el navegador, con claves generadas al cargar.
+let clavesCache = null;
+async function clavesLocales() {
+  if (!clavesCache) clavesCache = { ...(await clavesERD()), as: await clavesAS() };
+  return clavesCache;
+}
+
+// k = { erd, as, huellaErd, huellaOtro }; as es un mapa por entidad. En el servidor, erd solo trae
+// la clave pública; en el navegador con banco en la nube, as solo trae las públicas (del JWKS).
+export async function crearMundo(escenario = 'normal', opciones = {}, k = null) {
+  k = k || await clavesLocales();
+  const { huellaErd, huellaOtro } = k;
+  return {
+    escenario,
+    opciones,
+    banco: 'andino',
+    k,
+    huellaErd,
+    huellaOtro,
+    directorio: {
+      [ERD.id]: {
+        roles: escenario === 'fuera-rol' ? ['EPD'] : ['ERD'],
+        estado: 'Habilitado', certMtls: huellaErd, subjectDN: ERD.subjectDN,
+        jwksUri: ERD.jwksUri, clave: k.erd, clientId: ERD.clientId, eventos: ERD.eventos
+      },
+      ...Object.fromEntries(Object.values(ENTIDADES).map((e) => {
+        const u = urls(e);
+        return [e.id, {
+          roles: ['EPD'], estado: 'Habilitado', nombre: e.nombre, issuer: u.issuer,
+          metadata: `${u.issuer}/.well-known/openid-configuration`, jwksUri: u.jwksUri, clave: k.as[e.clave]
+        }];
+      }))
+    },
+    as: {
+      clientes: { [ERD.clientId]: { redirectUris: [ERD.redirectUri], tipos: [CUENTAS, TARJETAS], participante: ERD.id } },
+      par: new Map(), sesiones: new Map(), codigos: new Map(), grants: new Map(),
+      access: new Map(), refresh: new Map(), jtis: new Set()
+    },
+    erd: { eventos: new Set(), estados: {} },
+    ultimo: {}
+  };
+}
+
+// ---------- Estado serializable (JSON) ----------
+// El AS en la nube guarda este estado entre peticiones; el navegador recibe una copia para pintar
+// las pantallas y el panel «Estado». Las claves nunca forman parte de él.
+export function serializar(m) {
+  const a = m.as;
+  return {
+    banco: m.banco,
+    perfil: perfil(m),
+    as: {
+      par: [...a.par], sesiones: [...a.sesiones],
+      codigos: [...a.codigos].map(([k, c]) => [k, { ...c, sesion: c.sesion.id }]),
+      grants: [...a.grants], access: [...a.access], refresh: [...a.refresh], jtis: [...a.jtis]
+    },
+    erd: { eventos: [...m.erd.eventos], estados: m.erd.estados },
+    ultimo: {
+      par: m.ultimo.par?.requestUri, sesion: m.ultimo.sesion?.id, codigo: m.ultimo.codigo?.code,
+      access: m.ultimo.access?.jti, refresh: m.ultimo.refresh
+    }
+  };
+}
+
+export function restaurar(m, d) {
+  const sesiones = new Map(d.as.sesiones);
+  const codigos = new Map(d.as.codigos.map(([k, c]) => [k, { ...c, sesion: sesiones.get(c.sesion) }]));
+  m.as = {
+    ...m.as,
+    par: new Map(d.as.par), sesiones, codigos, grants: new Map(d.as.grants),
+    access: new Map(d.as.access), refresh: new Map(d.as.refresh), jtis: new Set(d.as.jtis)
+  };
+  m.erd = { eventos: new Set(d.erd.eventos), estados: d.erd.estados };
+  m.banco = ENTIDADES[d.banco] ? d.banco : 'andino';
+  m.perfil = d.perfil || null;
+  const u = d.ultimo || {};
+  m.ultimo = Object.fromEntries(Object.entries({
+    par: m.as.par.get(u.par), sesion: sesiones.get(u.sesion), codigo: codigos.get(u.codigo),
+    access: m.as.access.get(u.access), refresh: u.refresh
+  }).filter(([, v]) => v !== undefined));
+  return m;
+}
+
+// Une a este mundo los grants (con sus tokens) guardados en otros: la banca de una entidad ve
+// todos los consentimientos dados en ella. De cada estado solo se toma su propio grant, para que
+// una copia antigua de otro consentimiento no pise la suya.
+export function combinar(m, estados) {
+  for (const { estado: d, grantId } of estados) {
+    const g = new Map(d.as.grants).get(grantId);
+    if (!g) continue;
+    m.as.grants.set(grantId, g);
+    for (const [k, v] of d.as.refresh) if (v.grantId === grantId) m.as.refresh.set(k, v);
+    for (const [k, v] of d.as.access) if (v.grantId === grantId) m.as.access.set(k, v);
+  }
+  return { combinados: estados.length };
+}
+
+// Olvida los plazos de una solicitud anterior (la precondición silenciosa de las secciones de gestión).
+export function olvidarUltimo(m) { m.ultimo = {}; }
+
+// ---------- Utilidades de registro ----------
+function http(de, a, titulo, peticion, respuesta, extra = {}) {
+  return registro.añadir({ tipo: 'http', de, a, titulo, peticion, respuesta, ...extra, error: extra.error ?? (respuesta?.estado >= 400) });
+}
+const error = (estado, codigo, descripcion) => ({ estado, cuerpo: descripcion ? { error: codigo, error_description: descripcion } : { error: codigo } });
+
+function validarCliente(m, mtls, clientId, ok) {
+  const p = m.directorio[ERD.id];
+  const cert = ok('Certificado Cliente mTLS vigente y habilitado en el Directorio', 'Cap. 6.3', mtls === p.certMtls && p.estado === 'Habilitado');
+  const cli = ok('El sujeto del certificado corresponde al client_id (tls_client_auth)', 'RFC 8705 §2.1', clientId === p.clientId);
+  return cert && cli;
+}
+
+export function estadoGrant(g) {
+  if (g && g.estado === 'Authorised' && new Date(g.validTo).getTime() < reloj.ahora()) {
+    g.estado = 'Expired';
+    g.historial.push({ hora: reloj.ahora(), evento: 'Expirado por validTo' });
+  }
+  return g?.estado;
+}
+
+// ---------- Metadata (RFC 8414) ----------
+export function metadataAS(m) {
+  const EPD = epd(m);
+  return {
+    issuer: epd(m).issuer,
+    authorization_endpoint: `${epd(m).issuer}/authorize`,
+    pushed_authorization_request_endpoint: `${epd(m).issuer}/par`,
+    token_endpoint: `${epd(m).issuer}/token`,
+    introspection_endpoint: `${epd(m).issuer}/introspect`,
+    grant_management_endpoint: `${epd(m).issuer}/grants`,
+    grant_management_actions_supported: ['create', 'merge', 'replace', 'query', 'revoke'],
+    jwks_uri: EPD.jwksUri,
+    require_pushed_authorization_requests: true,
+    response_types_supported: ['code'],
+    response_modes_supported: ['jwt'],
+    token_endpoint_auth_methods_supported: ['tls_client_auth'],
+    tls_client_certificate_bound_access_tokens: true,
+    code_challenge_methods_supported: ['S256'],
+    request_object_signing_alg_values_supported: ['PS256', 'ES256'],
+    authorization_signing_alg_values_supported: ['PS256', 'ES256'],
+    id_token_signing_alg_values_supported: ['PS256', 'ES256'],
+    authorization_details_types_supported: EPD.tipos,
+    acr_values_supported: [ACR],
+    claims_supported: ['sub', 'acr', 'amr', 'auth_time'],
+    mtls_endpoint_aliases: {
+      pushed_authorization_request_endpoint: `${epd(m).mtls}/par`,
+      token_endpoint: `${epd(m).mtls}/token`,
+      introspection_endpoint: `${epd(m).mtls}/introspect`,
+      grant_management_endpoint: `${epd(m).mtls}/grants`
+    }
+  };
+}
+
+// ---------- RAR: validación de authorization_details (Cap. 7, Anexo 1) ----------
+export function validarAD(ad, ahoraMs, tiposRegistrados) {
+  if (!Array.isArray(ad) || !ad.length) return 'authorization_details ausente o vacío';
+  const vistos = new Set();
+  for (const [i, o] of ad.entries()) {
+    const p = `authorization_details[${i}]`;
+    if (!TYPES[o.type]) return `${p}.type no pertenece al catálogo`;
+    if (!tiposRegistrados.includes(o.type)) return `${p}.type no está entre los registrados por el cliente`;
+    if (!Array.isArray(o.actions) || !o.actions.length) return `${p}.actions ausente`;
+    const fuera = o.actions.find((a) => !ACTIONS[o.type][a]);
+    if (fuera) return `${p}.actions incluye ${fuera}, fuera del catálogo`;
+    if (!o.actions.includes(TYPES[o.type].obligatoria)) return `${p}.actions debe incluir ${TYPES[o.type].obligatoria}`;
+    if ('identifier' in o) return `${p}.identifier no se admite en la solicitud`;
+    const f = FINALIDADES[o.purpose?.code];
+    if (!f) return `${p}.purpose.code no pertenece al catálogo de finalidades`;
+    const d = o.purpose.detail;
+    if (typeof d !== 'string' || !d.trim() || /<|https?:\/\//i.test(d)) return `${p}.purpose.detail ausente o con formato no admitido`;
+    if (typeof o.recurringIndicator !== 'boolean') return `${p}.recurringIndicator ausente`;
+    if (o.recurringIndicator && !/^FREQ=/.test(o.frequency || '')) return `${p}.frequency es obligatoria si recurringIndicator es true`;
+    if (!o.validTo) return `${p}.validTo ausente`;
+    const desde = o.validFrom || new Date(ahoraMs).toISOString();
+    if (new Date(o.validTo) > new Date(sumarMeses(desde, f.meses))) return `${p}.validTo excede la vigencia máxima de ${o.purpose.code} (${f.meses} meses)`;
+    const clave = `${o.type}|${o.purpose.code}`;
+    if (vistos.has(clave)) return `${p} repite type y purpose.code`;
+    vistos.add(clave);
+  }
+  return null;
+}
+
+// ---------- AS · POST /par (Cap. 5) ----------
+export async function par(m, { mtls, cuerpo, cabeceras }) {
+  const { lista, ok } = comprobador();
+  const url = `${epd(m).mtls}/par`;
+  const peticion = { metodo: 'POST', url, cabeceras, cuerpo: formulario(cuerpo), mtls };
+  const jwts = [{ etiqueta: 'Request object', token: cuerpo.request }];
+  const fin = (r) => { http('erd', 'as', 'Solicitud PAR', peticion, r, { comprobaciones: lista, jwts }); return r; };
+
+  if (!validarCliente(m, mtls, cuerpo.client_id, ok)) return fin(error(401, 'invalid_client'));
+  ok('Firma del mensaje HTTP y Content-Digest (FAPI 2.0 Message Signing)', 'Cap. 5.2', await verificarMensaje('POST', url, peticion.cuerpo, cabeceras, m.directorio[ERD.id].clave));
+
+  const v = await verificarJWT(cuerpo.request, m.directorio[ERD.id].clave);
+  jwts[0].verificado = v.ok;
+  if (!ok('Firma PS256/ES256 del request object con la clave del jwks_uri registrado', 'Cap. 4.2', v.ok)) return fin(error(400, 'invalid_request_object', v.motivo));
+  const r = v.contenido;
+  const ahora = reloj.segundos();
+  if (!ok('aud = issuer del AS', 'Anexo 4 · 4.2', r.aud === epd(m).issuer)) return fin(error(400, 'invalid_request_object'));
+  if (!ok('nbf ≤ ahora < exp, y exp − nbf ≤ 60 min', 'Anexo 4 · 4.2', r.nbf <= ahora && ahora < r.exp && r.exp - r.nbf <= 3600)) return fin(error(400, 'invalid_request_object'));
+  if (!ok('jti no utilizado antes', 'Anexo 4 · 4.2', !m.as.jtis.has(r.jti))) return fin(error(400, 'invalid_request_object'));
+  m.as.jtis.add(r.jti);
+  if (!ok('Sin acr_values ni claims (no solicitables por el cliente)', 'Cap. 5.3', !('acr_values' in r) && !('claims' in r))) return fin(error(400, 'invalid_request', 'Parámetro no admitido'));
+
+  const scopes = String(r.scope || '').split(' ');
+  const revocacion = scopes.includes('grant_management_revoke');
+  if (!ok('No combina offline_access y grant_management_revoke', 'Cap. 8.7', !(revocacion && scopes.includes('offline_access')))) return fin(error(400, 'invalid_scope', 'offline_access y grant_management_revoke no pueden combinarse'));
+
+  const accion = r.grant_management_action;
+  const accionOk = revocacion
+    ? !!r.grant_id && !accion
+    : (accion === 'create' && !r.grant_id) || (['merge', 'replace'].includes(accion) && !!r.grant_id);
+  if (!ok(revocacion ? 'Revocación: grant_id presente, sin grant_management_action' : `grant_management_action «${accion}» coherente con grant_id`, 'Anexo 4 · 4.2', accionOk)) return fin(error(400, 'invalid_request', 'Acción de Grant Management no válida'));
+  if (r.grant_id) {
+    const g = m.as.grants.get(r.grant_id);
+    if (!ok('grant_id existe, es de este cliente y está autorizado', 'Anexo 4 · 4.2', g && g.clientId === r.client_id && estadoGrant(g) === 'Authorised')) return fin(error(400, 'invalid_grant_id'));
+  }
+
+  const cliente = m.as.clientes[r.client_id];
+  if (!ok('redirect_uri idéntico a uno registrado en DCR', 'Cap. 5.3', cliente?.redirectUris.includes(r.redirect_uri))) return fin(error(400, 'invalid_request', 'Redirección no registrada'));
+  if (!ok('Rol ERD habilitado en el Directorio', 'Cap. 2.4', m.directorio[ERD.id].roles.includes('ERD'))) return fin(error(400, 'unauthorized_client'));
+  if (!revocacion) {
+    // Tipos que el cliente registró en el DCR y que además publica este AS (no todas emiten tarjetas).
+    const e = validarAD(r.authorization_details, reloj.ahora(), cliente.tipos.filter((t) => epd(m).tipos.includes(t)));
+    if (!ok('authorization_details conforme: types, actions, purpose y vigencia máxima', 'Cap. 7 · Anexo 1', !e)) return fin(error(400, 'invalid_authorization_details', e));
+  }
+  if (!ok('Incluye sfa_user con tipo y número de documento', 'Cap. 5.3', r.sfa_user?.documentType && r.sfa_user?.documentNumber)) return fin(error(400, 'invalid_request'));
+  if (!ok('PKCE con método S256', 'Cap. 5.3', r.code_challenge && r.code_challenge_method === 'S256')) return fin(error(400, 'invalid_request'));
+  ok('response_mode = jwt (JARM)', 'Cap. 4.2', r.response_mode === 'jwt');
+
+  const requestUri = `urn:ietf:params:oauth:request_uri:${uuid()}`;
+  const ahoraMs = reloj.ahora();
+  const s = { requestUri, solicitud: r, clientId: r.client_id, creado: ahoraMs, exp: ahoraMs + PLAZO_REQUEST_URI, consumido: false };
+  m.as.par.set(requestUri, s);
+  m.ultimo.par = s;
+  return fin({ estado: 201, cuerpo: { request_uri: requestUri, expires_in: 90 } });
+}
+
+// ---------- AS · GET /authorize ----------
+export function autorizar(m, { clientId, requestUri }) {
+  const { lista, ok } = comprobador();
+  const s = m.as.par.get(requestUri);
+  const peticion = { metodo: 'GET', url: `${epd(m).issuer}/authorize?client_id=${clientId}&request_uri=${encodeURIComponent(requestUri)}` };
+  let fallo = null;
+  if (!ok('request_uri existe y pertenece al mismo client_id', 'Cap. 5.3', s && s.clientId === clientId)) fallo = 'otro';
+  else if (!ok('request_uri de un solo uso: no consumido antes', 'Cap. 5.3', !s.consumido)) fallo = 'reutilizado';
+  else if (!ok('request_uri vigente: ≤ 90 s desde la respuesta PAR', 'Cap. 5.3', reloj.ahora() <= s.exp)) fallo = 'caducado';
+
+  if (fallo) {
+    http('usuario', 'as', 'Navegador abre el endpoint de autorización', peticion,
+      { estado: 400, cuerpo: { error: 'invalid_request_uri' } },
+      { comprobaciones: lista, nota: 'El AS no puede confiar en el redirect_uri: muestra su propia página de error y no redirige (Anexo 4, numeral 2).' });
+    if (fallo === 'reutilizado') {
+      registro.añadir({ tipo: 'interno', de: 'as', a: 'as', titulo: 'Evento de seguridad: request_uri reutilizado', detalle: { tipo: 'security.request_uri_reuse', request_uri: requestUri, client_id: clientId }, error: true, nota: 'Se registra para auditoría (retención mínima de 10 años).' });
+    }
+    return { fallo };
+  }
+  s.consumido = true;
+  const sesion = { id: uuid(), requestUri, solicitud: s.solicitud, creado: s.creado };
+  m.as.sesiones.set(sesion.id, sesion);
+  m.ultimo.sesion = sesion;
+  http('usuario', 'as', 'Navegador abre el endpoint de autorización', peticion,
+    { estado: 200, cuerpo: `Página de acceso de ${epd(m).nombre}` },
+    { comprobaciones: lista, nota: 'A partir de aquí el request_uri queda ligado a esta sesión y no puede reutilizarse.' });
+  return { sesion };
+}
+
+// ---------- AS · JARM ----------
+async function responderJARM(m, s, params) {
+  // Toda solicitud termina con una única respuesta: después no admite más firmas ni decisiones.
+  s.resuelta = true;
+  const ahora = reloj.segundos();
+  const contenido = { iss: epd(m).issuer, aud: s.solicitud.client_id, iat: ahora, exp: ahora + 300, ...params, state: s.solicitud.state };
+  const token = await firmarJWT({ typ: 'JWT' }, contenido, claveAS(m));
+  http('as', 'erd', params.error ? 'Respuesta de autorización con error (JARM)' : 'Respuesta de autorización (JARM)', null,
+    { estado: 303, cabeceras: { Location: `${s.solicitud.redirect_uri}?response=${token.slice(0, 32)}…` }, cuerpo: '' },
+    { jwts: [{ etiqueta: 'Respuesta JARM', token, verificado: true }], error: !!params.error, nota: s.conjunta ? NOTA_CONJUNTA : 'Viaja por el navegador hasta el redirect_uri de la ERD.' });
+  return { jarm: token };
+}
+
+// ---------- AS · autenticación reforzada del usuario ----------
+export async function autenticar(m, sesionId, { documento, metodo }) {
+  const s = m.as.sesiones.get(sesionId);
+  const { lista, ok } = comprobador();
+  const persona = { nombre: PERSONAS[documento]?.nombre || 'Desconocida', sub: subDe(m, documento) || uuid() };
+  const enPlazo = ok('Solicitud dentro del plazo de 20 min desde la respuesta PAR', 'Cap. 8.2', reloj.ahora() - s.creado <= PLAZO_SOLICITUD);
+  ok('Autenticación reforzada (acr urn:sfa:pe:acr:reforzada)', 'Anexo 1 · 6', true);
+  const coincide = ok('La persona autenticada corresponde al documento de sfa_user', 'Cap. 5.2', documento === s.solicitud.sfa_user.documentNumber);
+  const amr = metodo === 'app' ? ['hwk', 'face', 'mfa'] : ['pwd', 'face', 'mfa'];
+  s.auth = { sub: persona.sub, authTime: reloj.segundos(), amr, nombre: persona.nombre };
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Autenticación reforzada (SCA)',
+    detalle: { documentType: 'DNI', documentNumber: documento, metodos: amr }, comprobaciones: lista, error: !coincide || !enPlazo
+  });
+  if (!enPlazo) return { ...(await responderJARM(m, s, { error: 'access_denied', error_description: 'Solicitud decaída' })), fallo: 'plazo' };
+  if (!coincide) return { ...(await responderJARM(m, s, { error: 'access_denied', error_description: 'Usuario distinto del esperado' })), fallo: 'persona' };
+  return { ok: true };
+}
+
+// ---------- AS · decisión del usuario y materialización del grant (Cap. 8.4) ----------
+const conIdentificadores = (ad, ids) => ad.map((o) => ({ ...o, identifier: ids.filter((id) => producto(id)?.type === o.type) }));
+
+export async function decidir(m, sesionId, { aprobar, identificadores = [] }) {
+  const s = m.as.sesiones.get(sesionId);
+  const revocacion = String(s.solicitud.scope).includes('grant_management_revoke');
+  if (!aprobar) {
+    registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: revocacion ? 'Cancela la revocación' : 'Rechaza el consentimiento', detalle: { decision: 'rechazo' } });
+    return responderJARM(m, s, { error: 'access_denied', error_description: 'El usuario rechazó la solicitud' });
+  }
+  // Solo cuentan los productos de esta entidad y de este titular (persona o empresa).
+  const propios = productosDe(m.banco, perfil(m)).map((p) => p.id);
+  s.identificadores = identificadores.filter((id) => propios.includes(id));
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'as',
+    titulo: revocacion ? 'Confirma la revocación' : ({ merge: 'Aprueba la ampliación (merge)', replace: 'Aprueba el reemplazo (replace)' }[s.solicitud.grant_management_action] || 'Aprueba el consentimiento'),
+    detalle: revocacion ? { grant_id: s.solicitud.grant_id } : { cuentas_y_tarjetas: identificadores }
+  });
+  // Cap. 8.2: 20 min desde la respuesta PAR hasta la emisión del código (salvo actuación conjunta, 8.8).
+  if (!(m.opciones.conjunta && !revocacion) && reloj.ahora() - s.creado > PLAZO_SOLICITUD) {
+    registro.añadir({
+      tipo: 'interno', de: 'as', a: 'as', titulo: 'Solicitud decaída: 20 min sin emitir el código', error: true,
+      detalle: { request_uri: s.requestUri, transcurrido_s: Math.round((reloj.ahora() - s.creado) / 1000) },
+      comprobaciones: [{ texto: 'Código emitido dentro de los 20 min desde la respuesta PAR', ref: 'Cap. 8.2', ok: false }],
+      nota: 'Toda solicitud rechazada o decaída queda registrada para auditoría, aunque no genere grant.'
+    });
+    return responderJARM(m, s, { error: 'access_denied', error_description: 'Solicitud decaída' });
+  }
+  if (m.opciones.conjunta && !revocacion) {
+    s.conjunta = {
+      regla: REGLA_FIRMAS,
+      plazo: reloj.ahora() + PLAZO_FIRMAS,
+      firmantes: FIRMANTES.map((nombre, i) => ({ nombre, firmo: i === 0, hora: i === 0 ? reloj.ahora() : null, canal: i === 0 ? 'Web' : null, amr: i === 0 ? s.auth.amr : null }))
+    };
+    registro.añadir({
+      tipo: 'interno', de: 'as', a: 'as', titulo: 'Actuación conjunta: solicitud pendiente de firmas',
+      detalle: { regla: '2 de 3', firmas: '1 de 2', plazo: new Date(s.conjunta.plazo).toISOString() },
+      comprobaciones: [
+        { texto: 'Se registran los firmantes requeridos y la regla (N-de-M)', ref: 'Cap. 8.8', ok: true },
+        { texto: 'Mientras falten firmas no existe grant ni se emite token', ref: 'Cap. 8.8', ok: true },
+        { texto: 'Firma 1 registrada con identidad, momento, canal, acr y amr', ref: 'Cap. 8.8', ok: true }
+      ]
+    });
+    m.ultimo.sesion = s;
+    return { pendiente: true };
+  }
+  return materializar(m, s);
+}
+
+export function avisarApoderados(m, sesionId) {
+  const s = m.as.sesiones.get(sesionId);
+  const pendientes = s.conjunta.firmantes.filter((x) => !x.firmo).map((x) => x.nombre);
+  registro.añadir({
+    tipo: 'usuario', de: 'as', a: 'usuario', titulo: 'Aviso a los apoderados pendientes (canal del banco)',
+    detalle: { empresa: 'Comercial Lima SAC (ficticia)', pendientes, plazo: new Date(s.conjunta.plazo).toISOString() },
+    comprobaciones: [
+      { texto: 'El mecanismo de aviso no está normado: depende de los procedimientos internos de la EPD', ref: 'Cap. 8.8', ok: true },
+      { texto: 'El aviso no se envía a la ERD: la solicitud sigue sin grant ni tokens', ref: 'Cap. 8.8', ok: true }
+    ],
+    nota: 'En el simulador, el banco envía una notificación a la app de cada apoderado pendiente.'
+  });
+}
+
+export function autenticarFirmante(m, sesionId, nombre, documento) {
+  const s = m.as.sesiones.get(sesionId);
+  const { lista, ok } = comprobador();
+  const enPlazo = ok('Dentro del plazo de 24 h de la solicitud', 'Cap. 8.8', reloj.ahora() <= s.conjunta.plazo);
+  ok('Apoderado facultado de la empresa, con poderes vigentes', 'Cap. 8.8', PERSONAS[documento]?.nombre === nombre);
+  ok('Autenticación reforzada; acr y amr se guardan como evidencia de su firma', 'Cap. 8.8 · Anexo 1 · 6', true);
+  ok('Su autenticación no se informa a la ERD: el ID Token será del titular que inició (sfa_user)', 'Cap. 8.8', true);
+  s.conjunta.autenticado = nombre;
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Autenticación reforzada de ${nombre} (su móvil)`,
+    detalle: { firmante: nombre, documentType: 'DNI', documentNumber: documento, metodos: ['hwk', 'face', 'mfa'] },
+    comprobaciones: lista, error: !enPlazo
+  });
+  return enPlazo;
+}
+
+export async function rechazarFirma(m, sesionId, nombre) {
+  const s = m.as.sesiones.get(sesionId);
+  if (s.resuelta) return { resuelta: true };
+  Object.assign(s.conjunta.firmantes.find((x) => x.nombre === nombre), { rechazo: true, hora: reloj.ahora(), canal: 'App' });
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'as', titulo: `${nombre} rechaza firmar`, error: true,
+    detalle: { firmante: nombre, decision: 'rechazo' },
+    comprobaciones: [
+      { texto: 'Política interna de la EPD (no normada): un rechazo expreso de un apoderado hace decaer la solicitud', ref: 'Cap. 8.8', ok: true },
+      { texto: 'No se crea grant ni se emite token', ref: 'Cap. 8.8', ok: true }
+    ]
+  });
+  return responderJARM(m, s, { error: 'access_denied', error_description: 'Un apoderado rechazó la solicitud' });
+}
+
+export async function caducarConjunta(m, sesionId) {
+  const s = m.as.sesiones.get(sesionId);
+  if (s.resuelta) return { resuelta: true };
+  registro.añadir({
+    tipo: 'interno', de: 'as', a: 'as', titulo: 'Solicitud decaída: plazo de 24 h vencido', error: true,
+    detalle: { firmas: `${s.conjunta.firmantes.filter((x) => x.firmo).length} de ${REGLA_FIRMAS.requeridas}` },
+    comprobaciones: [{ texto: 'Firmas completadas dentro de las 24 h', ref: 'Cap. 8.8', ok: false }]
+  });
+  return responderJARM(m, s, { error: 'access_denied', error_description: 'No se completaron las firmas requeridas en plazo' });
+}
+
+export async function firmar(m, sesionId, nombre) {
+  const s = m.as.sesiones.get(sesionId);
+  if (s.resuelta || s.conjunta.firmantes.find((x) => x.nombre === nombre)?.firmo) return { resuelta: true };
+  const { lista, ok } = comprobador();
+  const enPlazo = ok('Firma dentro del plazo de 24 h', 'Cap. 8.8', reloj.ahora() <= s.conjunta.plazo);
+  const f = s.conjunta.firmantes.find((x) => x.nombre === nombre);
+  if (enPlazo) Object.assign(f, { firmo: true, hora: reloj.ahora(), canal: 'App', amr: ['hwk', 'face', 'mfa'] });
+  ok('Firma registrada con identidad, momento y canal', 'Cap. 8.8', enPlazo);
+  const hechas = s.conjunta.firmantes.filter((x) => x.firmo).length;
+  ok(`Regla ${REGLA_FIRMAS.requeridas} de ${REGLA_FIRMAS.de}: ${hechas} de ${REGLA_FIRMAS.requeridas} firmas`, 'Cap. 8.8', hechas >= REGLA_FIRMAS.requeridas);
+  registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Firma de ${nombre} (su móvil)`, detalle: { firmas: `${hechas} de ${REGLA_FIRMAS.requeridas}` }, comprobaciones: lista, error: !enPlazo });
+  if (!enPlazo) return responderJARM(m, s, { error: 'access_denied', error_description: 'No se completaron las firmas requeridas en plazo' });
+  if (hechas >= REGLA_FIRMAS.requeridas) return materializar(m, s);
+  return { pendiente: true };
+}
+
+async function materializar(m, s) {
+  const r = s.solicitud;
+  const revocacion = String(r.scope).includes('grant_management_revoke');
+  let g = r.grant_id ? m.as.grants.get(r.grant_id) : null;
+  const antes = g ? structuredClone(g.ad) : null;
+
+  if (!revocacion) {
+    if (r.grant_management_action === 'create') {
+      const ad = conIdentificadores(r.authorization_details, s.identificadores);
+      g = {
+        id: `grt_${uuid()}`, clientId: r.client_id, erd: 'Finanzia (ficticia)', sub: s.auth.sub, estado: 'Authorised', ad,
+        validTo: ad.map((o) => o.validTo).sort().at(-1), creado: reloj.ahora(),
+        historial: [{ hora: reloj.ahora(), evento: 'Creado (create)' }],
+        firmas: s.conjunta?.firmantes
+      };
+      m.as.grants.set(g.id, g);
+    } else if (r.grant_management_action === 'merge') {
+      for (const nuevo of conIdentificadores(r.authorization_details, s.identificadores)) {
+        const actual = g.ad.find((o) => o.type === nuevo.type && o.purpose.code === nuevo.purpose.code);
+        if (actual) {
+          actual.actions = [...new Set([...actual.actions, ...nuevo.actions])];
+          actual.identifier = [...new Set([...actual.identifier, ...nuevo.identifier])];
+          if (nuevo.validTo > actual.validTo) actual.validTo = nuevo.validTo;
+        } else {
+          g.ad.push(nuevo);
+        }
+      }
+      g.validTo = g.ad.map((o) => o.validTo).sort().at(-1);
+      g.historial.push({ hora: reloj.ahora(), evento: 'Ampliado (merge)' });
+    } else if (r.grant_management_action === 'replace') {
+      g.ad = conIdentificadores(r.authorization_details, s.identificadores);
+      g.validTo = g.ad.map((o) => o.validTo).sort().at(-1);
+      g.historial.push({ hora: reloj.ahora(), evento: 'Reemplazado (replace)' });
+    }
+    registro.añadir({
+      tipo: 'interno', de: 'as', a: 'as',
+      titulo: r.grant_management_action === 'create' ? 'Grant materializado (Authorised)' : `Grant actualizado (${r.grant_management_action})`,
+      detalle: { grant_id: g.id, estado: g.estado, ...(antes ? { antes } : {}), authorization_details: g.ad },
+      comprobaciones: [
+        { texto: 'Identificador único asignado al grant', ref: 'Cap. 8.4', ok: true },
+        { texto: 'identifier completado con los productos elegidos por el usuario', ref: 'Cap. 7.1', ok: true },
+        ...(r.grant_management_action !== 'create' ? [{ texto: 'Mismo grant_id, mismo titular y mismo cliente', ref: 'Cap. 8.5', ok: true }] : [])
+      ]
+    });
+  }
+  const code = b64url(aleatorio(16));
+  const c = { code, sesion: s, grantId: g?.id || r.grant_id, exp: reloj.ahora() + PLAZO_CODIGO, usado: false, clientId: r.client_id, redirectUri: r.redirect_uri, reto: r.code_challenge };
+  m.as.codigos.set(code, c);
+  m.ultimo.codigo = c;
+  return responderJARM(m, s, { code });
+}
+
+// ---------- AS · POST /token (Cap. 8.4 y 8.6) ----------
+async function emitirAccess(m, { sub, clientId, scope, grantId, cnf, soloGrant }) {
+  const ahora = reloj.segundos();
+  const jti = uuid();
+  const token = await firmarJWT({ typ: 'at+jwt' }, {
+    iss: epd(m).issuer, sub, aud: epd(m).api, client_id: clientId, iat: ahora, exp: ahora + VIDA_ACCESS, jti, scope, grant_id: grantId, cnf: { 'x5t#S256': cnf }
+  }, claveAS(m));
+  for (const a of m.as.access.values()) if (a.grantId === grantId && !a.soloGrant && !soloGrant) a.activo = false;
+  const reg = { jti, token, grantId, sub, exp: (ahora + VIDA_ACCESS) * 1000, cnf, scope, activo: true, soloGrant };
+  m.as.access.set(jti, reg);
+  m.ultimo.access = reg;
+  return token;
+}
+
+export async function token(m, { mtls, cuerpo, cabeceras }) {
+  const { lista, ok } = comprobador();
+  const url = `${epd(m).mtls}/token`;
+  const peticion = { metodo: 'POST', url, cabeceras, cuerpo: formulario(cuerpo), mtls };
+  const jwts = [];
+  const titulo = cuerpo.grant_type === 'refresh_token' ? 'Renovación del access token' : 'Canje del código (PKCE)';
+  const fin = (r) => { http('erd', 'as', titulo, peticion, r, { comprobaciones: lista, jwts }); return r; };
+
+  if (!validarCliente(m, mtls, cuerpo.client_id, ok)) return fin(error(401, 'invalid_client'));
+
+  if (cuerpo.grant_type === 'refresh_token') {
+    const rt = m.as.refresh.get(cuerpo.refresh_token);
+    if (!ok('Refresh token existe y pertenece al cliente', 'Anexo 4 · 4.4', rt && rt.clientId === cuerpo.client_id)) return fin(error(400, 'invalid_grant', 'Refresh token no válido'));
+    if (!ok('Refresh token vigente (no invalidado por merge, replace o revocación)', 'Cap. 8.5', rt.activo)) return fin(error(400, 'invalid_grant', `Refresh token invalidado: ${rt.motivo}`));
+    const g = m.as.grants.get(rt.grantId);
+    if (!ok('Grant en estado Authorised', 'Cap. 8.5', estadoGrant(g) === 'Authorised')) return fin(error(400, 'invalid_grant'));
+    ok('Refresh token no rota en cada uso', 'Cap. 8.6', true);
+    ok('El access token anterior queda invalidado', 'Anexo 3', true);
+    const at = await emitirAccess(m, { sub: g.sub, clientId: cuerpo.client_id, scope: rt.scope, grantId: g.id, cnf: mtls });
+    jwts.push({ etiqueta: 'Access token', token: at, verificado: true });
+    return fin({ estado: 200, cuerpo: { access_token: at, token_type: 'Bearer', expires_in: VIDA_ACCESS } });
+  }
+
+  const c = m.as.codigos.get(cuerpo.code);
+  if (!ok('Código existe y pertenece al cliente', 'RFC 6749 §4.1.2', c && c.clientId === cuerpo.client_id)) return fin(error(400, 'invalid_grant', 'Código no válido'));
+  if (!ok('Código de un solo uso', 'Cap. 5.3', !c.usado)) return fin(error(400, 'invalid_grant', 'Código ya utilizado'));
+  if (!ok('Código vigente: ≤ 60 s desde su emisión', 'Cap. 5.3', reloj.ahora() <= c.exp)) return fin(error(400, 'invalid_grant', 'Código caducado'));
+  if (!ok('redirect_uri coincide con el de la solicitud', 'RFC 6749 §4.1.3', cuerpo.redirect_uri === c.redirectUri)) return fin(error(400, 'invalid_grant'));
+  const calculado = b64url(await sha256(cuerpo.code_verifier || ''));
+  if (!ok('PKCE: BASE64URL(SHA-256(code_verifier)) = code_challenge', 'RFC 7636 §4.6', calculado === c.reto)) return fin(error(400, 'invalid_grant', 'PKCE no válido'));
+  c.usado = true;
+
+  const s = c.sesion;
+  const scopes = String(s.solicitud.scope).split(' ');
+  const revocacion = scopes.includes('grant_management_revoke');
+  const g = m.as.grants.get(c.grantId);
+  if (['merge', 'replace'].includes(s.solicitud.grant_management_action)) {
+    for (const rt of m.as.refresh.values()) if (rt.grantId === g.id && rt.activo) Object.assign(rt, { activo: false, motivo: `operación ${s.solicitud.grant_management_action}` });
+    ok('La familia de refresh tokens anterior queda invalidada', 'Cap. 8.5', true);
+  }
+  const at = await emitirAccess(m, { sub: s.auth.sub, clientId: cuerpo.client_id, scope: s.solicitud.scope, grantId: c.grantId, cnf: mtls, soloGrant: revocacion ? c.grantId : null });
+  ok('Access token de 600 s ligado al certificado (cnf x5t#S256)', 'Cap. 6.2 · 8.6', true);
+  const ahora = reloj.segundos();
+  const idToken = await firmarJWT({ typ: 'JWT' }, {
+    iss: epd(m).issuer, sub: s.auth.sub, aud: cuerpo.client_id, iat: ahora, exp: ahora + 300, auth_time: s.auth.authTime, acr: ACR, amr: s.auth.amr
+  }, claveAS(m));
+  jwts.push({ etiqueta: 'Access token', token: at, verificado: true }, { etiqueta: 'ID Token', token: idToken, verificado: true });
+  const respuesta = { access_token: at, id_token: idToken, token_type: 'Bearer', expires_in: VIDA_ACCESS };
+  if (scopes.includes('offline_access')) {
+    const rt = b64url(aleatorio(12));
+    m.as.refresh.set(rt, { grantId: g.id, clientId: cuerpo.client_id, scope: s.solicitud.scope, activo: true });
+    respuesta.refresh_token = rt;
+    m.ultimo.refresh = rt;
+  }
+  ok(revocacion ? 'Sin refresh token: token de revocación limitado a un único grant' : 'Refresh token solo porque se pidió offline_access', 'Cap. 8.7', true);
+  if (!revocacion) Object.assign(respuesta, { grant_id: g.id, authorization_details: g.ad });
+  return fin({ estado: 200, cuerpo: respuesta });
+}
+
+// ---------- AS · introspección (RFC 7662) ----------
+function buscarAccess(m, tokenTexto) {
+  try { return m.as.access.get(decodificarJWT(tokenTexto).contenido.jti); } catch { return null; }
+}
+
+export function introspeccion(m, tokenTexto) {
+  const a = buscarAccess(m, tokenTexto);
+  const g = a && m.as.grants.get(a.grantId);
+  const estado = g ? estadoGrant(g) : null;
+  const activo = !!a && a.activo && reloj.ahora() < a.exp && estado === 'Authorised';
+  const cuerpo = activo
+    ? { active: true, client_id: ERD.clientId, scope: a.scope, grant_id: a.grantId, exp: Math.floor(a.exp / 1000), cnf: { 'x5t#S256': a.cnf }, authorization_details: g.ad }
+    : { active: false };
+  http('rs', 'as', 'Introspección del access token', { metodo: 'POST', url: `${epd(m).mtls}/introspect`, cuerpo: 'token=eyJ…', mtls: 'certificado del RS' },
+    { estado: 200, cuerpo },
+    { error: false, comprobaciones: [{ texto: `Token ${activo ? 'activo' : 'inactivo'} · grant ${estado || 'inexistente'}`, ref: 'Cap. 7.1.1', ok: activo }] });
+  return { activo, a, g };
+}
+
+// ---------- AS · Grant Management API (Cap. 8.5 y 8.7) ----------
+function validarTokenGM(m, { mtls, tokenTexto, grantId, scope }, ok) {
+  const a = buscarAccess(m, tokenTexto);
+  const g = a && m.as.grants.get(a.grantId);
+  if (!ok('Access token activo y ligado al certificado presentado (cnf)', 'Anexo 4 · 4.5', a && a.activo && reloj.ahora() < a.exp && a.cnf === mtls && (scope === 'grant_management_revoke' || estadoGrant(g) === 'Authorised'))) return error(401, 'invalid_token');
+  if (!ok(`El token incluye el scope ${scope}`, 'Anexo 4 · 4.5', String(a.scope).includes(scope))) return error(403, 'insufficient_scope');
+  if (scope === 'grant_management_revoke' && !ok('El token de revocación es para este grant concreto', 'Cap. 8.9', a.soloGrant === grantId)) return error(403, 'insufficient_scope');
+  const objetivo = m.as.grants.get(grantId);
+  if (!ok('El grant existe y pertenece al cliente y al usuario', 'Anexo 4 · 4.5', objetivo && objetivo.clientId === ERD.clientId && objetivo.sub === a.sub)) return { estado: 404, cuerpo: '' };
+  return null;
+}
+
+export function consultarGrant(m, { mtls, tokenTexto, grantId }) {
+  const { lista, ok } = comprobador();
+  const peticion = { metodo: 'GET', url: `${epd(m).mtls}/grants/${grantId}`, cabeceras: { Authorization: 'Bearer eyJ…' }, mtls };
+  validarCliente(m, mtls, ERD.clientId, ok);
+  const fallo = validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_query' }, ok);
+  const g = m.as.grants.get(grantId);
+  const r = fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g).toLowerCase(), validTo: g.validTo, authorization_details: g.ad } };
+  if (!fallo) ok('Solo devuelve estado, alcance y vigencia: nunca datos de las cuentas', 'Cap. 8.5', true);
+  http('erd', 'as', 'Consulta del grant (query)', peticion, r, { comprobaciones: lista });
+  return r;
+}
+
+function revocar(m, g, origen) {
+  g.estado = 'Revoked';
+  g.historial.push({ hora: reloj.ahora(), evento: `Revocado desde ${origen}` });
+  for (const rt of m.as.refresh.values()) if (rt.grantId === g.id) Object.assign(rt, { activo: false, motivo: 'revocación' });
+}
+
+export async function revocarGrant(m, { mtls, tokenTexto, grantId }) {
+  const { lista, ok } = comprobador();
+  const peticion = { metodo: 'DELETE', url: `${epd(m).mtls}/grants/${grantId}`, cabeceras: { Authorization: 'Bearer eyJ…' }, mtls };
+  validarCliente(m, mtls, ERD.clientId, ok);
+  const fallo = validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_revoke' }, ok);
+  if (fallo) { http('erd', 'as', 'Revocación del grant (DELETE)', peticion, fallo, { comprobaciones: lista }); return fallo; }
+  const g = m.as.grants.get(grantId);
+  if (g.estado === 'Revoked') {
+    ok('Revocar un grant ya revocado responde 204 sin cambios', 'Anexo 4 · 4.5', true);
+  } else {
+    revocar(m, g, 'la ERD (Finanzia)');
+    ok('Grant en estado Revoked (definitivo)', 'Cap. 8.3', true);
+    ok('Refresh tokens invalidados al instante; los access tokens fallarán en la introspección', 'Cap. 8.7', true);
+  }
+  const r = { estado: 204, cuerpo: '' };
+  http('erd', 'as', 'Revocación del grant (DELETE)', peticion, r, { comprobaciones: lista });
+  await emitirEvento(m, grantId);
+  return r;
+}
+
+export function accederBancaEPD(m, documento) {
+  const persona = PERSONAS[documento];
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Acceso a la banca móvil (canal de la EPD)',
+    detalle: { canal: `Banca móvil de ${epd(m).nombre}`, documentType: 'DNI', documentNumber: documento, metodos: ['pwd', 'face', 'mfa'] },
+    comprobaciones: [
+      { texto: 'Autenticación reforzada del propio canal, conforme a la normativa vigente', ref: 'Cap. 8.7 · 8.9', ok: !!persona },
+      { texto: 'No es un flujo OAuth del perfil: no hay PAR, request_uri ni tokens grant_management_*', ref: 'Cap. 8.7', ok: true }
+    ],
+    nota: 'La banca de la EPD usa su propia sesión. El perfil solo exige que la persona esté autenticada en el canal.'
+  });
+  return !!persona;
+}
+
+// Consentimientos de la misma persona con otras ERD ficticias, para la vista de la banca.
+// Uno en cada estado del Cap. 8.3: los revocados y expirados se conservan (Cap. 8.1, duradero y verificable).
+export function sembrarOtrasERD(m, documento) {
+  const DIA = 86400_000;
+  const ahora = reloj.ahora();
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+  const crear = ({ erd, codigo, detalle, actions, ids, frecuencia, haceDias, meses, revocadoHaceDias }) => {
+    const desde = ahora - haceDias * DIA;
+    const validTo = sumarMeses(iso(desde), meses);
+    const g = {
+      id: `grt_${uuid()}`, clientId: uuid(), erd, sub: subDe(m, documento), estado: 'Authorised',
+      ad: [{ type: CUENTAS, purpose: { code: codigo, detail: detalle }, actions, identifier: ids, recurringIndicator: true, frequency: frecuencia, validFrom: iso(desde), validTo }],
+      validTo, creado: desde, historial: [{ hora: desde, evento: 'Creado (create)' }]
+    };
+    if (revocadoHaceDias) {
+      g.estado = 'Revoked';
+      g.historial.push({ hora: ahora - revocadoHaceDias * DIA, evento: 'Revocado desde la banca móvil de la EPD' });
+    } else if (new Date(validTo).getTime() < ahora) {
+      g.estado = 'Expired';
+      g.historial.push({ hora: new Date(validTo).getTime(), evento: 'Expirado por validTo' });
+    }
+    m.as.grants.set(g.id, g);
+    return g;
+  };
+  // Cuentas de esta entidad: cada app ficticia accede a una distinta.
+  const c = productosDe(m.banco, 'persona').filter((p) => p.type === CUENTAS).map((p) => p.id);
+  const cuenta = (i) => [c[i % c.length]];
+  return [
+    crear({ erd: 'Ahorra+ (ficticia)', codigo: 'BAN-07', detalle: 'Ver todas tus cuentas y gastos en un solo lugar.', actions: ['ReadAccountList', 'ReadAccountBalances'], ids: cuenta(0), frecuencia: 'FREQ=DAILY;INTERVAL=1', haceDias: 90, meses: 24 }),
+    crear({ erd: 'Crédito Ágil (ficticia)', codigo: 'BAN-01', detalle: 'Evaluar tu solicitud de crédito vehicular.', actions: ['ReadAccountList', 'ReadAccountTransactions'], ids: cuenta(1), frecuencia: 'FREQ=MONTHLY;INTERVAL=1', haceDias: 150, meses: 12, revocadoHaceDias: 60 }),
+    crear({ erd: 'Mira Tasas (ficticia)', codigo: 'BAN-04', detalle: 'Compararte ofertas de cuentas de ahorro con tu saldo actual.', actions: ['ReadAccountList', 'ReadAccountBalances'], ids: cuenta(c.length - 1), frecuencia: 'FREQ=WEEKLY;INTERVAL=1', haceDias: 240, meses: 6 })
+  ];
+}
+
+export function grantsDePersona(m, documento) {
+  const sub = subDe(m, documento);
+  return [...m.as.grants.values()].filter((g) => g.sub === sub);
+}
+
+export function consultarDesdeEPD(m, grantId) {
+  const g = m.as.grants.get(grantId);
+  registro.añadir({
+    tipo: 'interno', de: 'as', a: 'as', titulo: `Banca de la EPD → AS · consulta interna de ${g.erd}`,
+    detalle: { grant_id: g.id, estado: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad },
+    comprobaciones: [
+      { texto: 'Desde los canales de la EPD se admite consultar el grant', ref: 'Cap. 8.7', ok: true },
+      { texto: 'Sin token grant_management_query: la banca usa la sesión de su propio canal (interfaz no normada)', ref: 'Cap. 8.7', ok: true }
+    ],
+    nota: 'La banca lee el consentimiento de su propio AS por una interfaz interna que el perfil no regula.'
+  });
+}
+
+export async function revocarDesdeEPD(m, grantId) {
+  const g = m.as.grants.get(grantId);
+  registro.añadir({
+    tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Confirma la revocación en la banca',
+    detalle: { grant_id: grantId, entidad: 'Finanzia (ficticia)' }
+  });
+  revocar(m, g, 'la banca móvil de la EPD');
+  registro.añadir({
+    tipo: 'interno', de: 'as', a: 'as', titulo: 'Banca de la EPD → AS · revocación interna (interfaz no normada)',
+    detalle: { grant_id: grantId, estado: 'Revoked' },
+    comprobaciones: [
+      { texto: 'Sin PAR ni token grant_management_revoke: solo se exigen en la revocación iniciada desde la ERD', ref: 'Cap. 8.7 · 8.9', ok: true },
+      { texto: 'Desde la EPD solo se consulta y se revoca; ampliar y reemplazar los inicia la ERD', ref: 'Cap. 8.5 · 8.7', ok: true },
+      { texto: 'Se revoca un único grant, elegido por la usuaria', ref: 'Cap. 8.9', ok: true },
+      { texto: 'Grant en Revoked y familia de tokens invalidada de inmediato', ref: 'Cap. 8.7', ok: true }
+    ],
+    nota: 'La banca llama a su propio AS por una interfaz interna que el perfil no regula. La frase de 8.7 «La revocación se ejecuta a través de la API de Grant Management» describe la revocación del Cliente OAuth (ERD), como precisa 8.9.'
+  });
+  await emitirEvento(m, grantId);
+}
+
+// ---------- Eventos (Cap. 11): webhook CloudEvents firmado, sobre mTLS ----------
+async function emitirEvento(m, grantId) {
+  const origen = reloj.ahora();
+  const evento = {
+    specversion: '1.0', id: uuid(), source: epd(m).issuer, type: 'pe.sfa.grant.revocado',
+    time: new Date(origen).toISOString(), datacontenttype: 'application/json', data: { grantId }
+  };
+  const jws = await firmarJWT({ typ: 'JWT', cty: 'application/cloudevents+json' }, evento, claveAS(m));
+  const v = await verificarJWT(jws, m.directorio[epd(m).id].clave);
+  const duplicado = m.erd.eventos.has(evento.id);
+  m.erd.eventos.add(evento.id);
+  if (v.ok && !duplicado) m.erd.estados[grantId] = 'Revocado';
+  const segundos = Math.round((reloj.ahora() - origen) / 1000) + 2;
+  http('as', 'erd', 'Evento de revocación (webhook)', {
+    metodo: 'POST', url: m.directorio[ERD.id].eventos,
+    cabeceras: { 'Content-Type': 'application/cloudevents+json' }, cuerpo: jws, mtls: 'certificado Cliente mTLS de la EPD'
+  }, { estado: 202, cuerpo: '' }, {
+    jwts: [{ etiqueta: 'Evento CloudEvents firmado (JWS)', token: jws, verificado: v.ok }],
+    comprobaciones: [
+      { texto: 'Endpoint de eventos obtenido del Directorio', ref: 'Cap. 11.1', ok: true },
+      { texto: 'CloudEvents firmado con JWS sobre mTLS; firma verificada por la ERD', ref: 'Cap. 11.1', ok: v.ok },
+      { texto: 'Solo tipo, identificador, origen y hora: sin datos sensibles', ref: 'Cap. 11.3', ok: true },
+      { texto: 'Deduplicación por id y procesamiento idempotente', ref: 'Cap. 11.2', ok: true },
+      { texto: `Entregado en ${segundos} s (máximo 5 min) con acuse 202`, ref: 'Cap. 11.3', ok: segundos <= 300 }
+    ]
+  });
+}
+
+// ---------- RS · APIs de datos (Cap. 6.2, 7.1.1, Anexo 4.6) ----------
+function datos(ruta, coincidencia, obj) {
+  const id = coincidencia[1];
+  const p = producto(id);
+  if (/\/accounts\/v1\/accounts$/.test(ruta)) return { data: obj.identifier.map((i) => ({ accountId: i, nickname: producto(i).nombre, mask: producto(i).mascara, currency: 'PEN' })) };
+  if (/balances$/.test(ruta)) return { data: { accountId: id, available: { amount: p.saldo.toFixed(2), currency: 'PEN' } } };
+  if (/transactions$/.test(ruta)) return { data: (p.movimientos || []).map((x) => ({ ...x, currency: 'PEN' })) };
+  if (/overdraft-limits$/.test(ruta)) return { data: { accountId: id, limit: { amount: p.sobregiro.toFixed(2), currency: 'PEN' } } };
+  if (/credit-card-accounts\/v1\/accounts$/.test(ruta)) return { data: obj.identifier.map((i) => ({ creditCardAccountId: i, brand: producto(i).nombre, mask: producto(i).mascara })) };
+  if (/limits$/.test(ruta)) return { data: { creditCardAccountId: id, approved: { amount: p.linea.toFixed(2) }, available: { amount: p.disponible.toFixed(2) }, currency: 'PEN' } };
+  return { data: {} };
+}
+
+export async function llamarRS(m, { mtls, tokenTexto, ruta, cabeceras }) {
+  const { lista, ok } = comprobador();
+  const url = `${epd(m).api}${ruta}`;
+  const e = registro.añadir({ tipo: 'http', de: 'erd', a: 'rs', titulo: `API ${ruta.replace('/v1', '')}`, peticion: { metodo: 'GET', url, cabeceras, mtls }, respuesta: null, comprobaciones: lista });
+  const cerrar = (r) => {
+    e.respuesta = { ...r, cabeceras: { 'x-fapi-interaction-id': cabeceras['x-fapi-interaction-id'], ...(r.estado === 401 ? { 'WWW-Authenticate': `Bearer error="${r.cuerpo?.error || ''}"` } : {}) } };
+    e.error = r.estado >= 400;
+    registro.actualizar(e);
+    return r;
+  };
+  ok('x-fapi-interaction-id presente', 'Anexo 4 · 4.6', !!cabeceras['x-fapi-interaction-id']);
+  if (!tokenTexto) return cerrar({ estado: 401, cuerpo: '' });
+  if (!ok('Firma HTTP (RFC 9421) y Content-Digest válidas con el JWKS del firmante', 'Cap. 4.2', await verificarMensaje('GET', url, '', cabeceras, m.directorio[ERD.id].clave))) return cerrar(error(401, 'invalid_signature'));
+  const i = introspeccion(m, tokenTexto);
+  if (!ok('Token activo y grant en estado Authorised (introspección)', 'Cap. 7.1.1', i.activo)) return cerrar(error(401, 'invalid_token'));
+  if (!ok('Huella del certificado mTLS = cnf x5t#S256 del token', 'Cap. 6.2', i.a.cnf === mtls)) return cerrar(error(401, 'invalid_token', 'Token no vinculado al certificado'));
+  const regla = RUTAS.find((x) => x.re.test(ruta));
+  const coincidencia = ruta.match(regla.re);
+  const obj = i.g.ad.find((o) => o.type === regla.type && o.actions.includes(regla.action));
+  if (!ok(`El grant incluye la action ${regla.action}`, 'Anexo 1 · 4', obj)) return cerrar(error(403, 'insufficient_scope', 'Operación no consentida'));
+  if (regla.recurso && !ok('El recurso está entre los identifier consentidos', 'Cap. 7.1.1', obj.identifier.includes(coincidencia[regla.recurso]))) return cerrar(error(403, 'insufficient_scope'));
+  const ahora = reloj.ahora();
+  if (!ok('Dentro de la ventana validFrom / validTo', 'Anexo 4 · 4.6', (!obj.validFrom || new Date(obj.validFrom) <= ahora) && ahora <= new Date(obj.validTo))) return cerrar(error(403, 'insufficient_scope'));
+  return cerrar({ estado: 200, cuerpo: datos(ruta, coincidencia, obj) });
+}

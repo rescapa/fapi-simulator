@@ -1,0 +1,120 @@
+/*
+  Capa común MBC — subconjunto PROVISIONAL.
+  Reproduce las clases documentadas en guia-estilos-MBC.md (apartado 10).
+  Sustituir por assets/mbc-ui.css oficial de jlemaclg/Open-Business-Tool.
+*/
+@layer reset, mbc-ui;
+
+@layer mbc-ui {
+  body {
+    font-family: var(--font);
+    font-size: var(--t-4);
+    color: var(--text);
+    background: var(--bg);
+    line-height: 1.5;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--mbc-electric);
+    outline-offset: 2px;
+  }
+
+  .hl { color: var(--mbc-electric); }
+  .cabecera .hl, .fondo-oscuro .hl { color: var(--mbc-white); text-decoration: underline; text-decoration-color: var(--mbc-electric); text-underline-offset: 4px; }
+
+  /* Cabecera marina */
+  .cabecera {
+    background: linear-gradient(135deg, var(--mbc-navy), var(--mbc-navy-deep));
+    color: var(--mbc-white);
+    border-radius: var(--radius-lg);
+    padding: var(--e-6);
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--e-5);
+    align-items: start;
+  }
+  .cabecera-rotulo { font-size: var(--t-1); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; opacity: .8; margin: 0 0 var(--e-2); }
+  .cabecera h1 { font-size: var(--t-7); font-weight: 800; line-height: 1.2; margin: 0 0 var(--e-2); }
+  .cabecera p { margin: 0; font-size: var(--t-4); max-width: 70ch; opacity: .92; }
+
+  /* Botones */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: var(--e-2);
+    font: 600 var(--t-3)/1 var(--font);
+    padding: var(--e-3) var(--e-4);
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .btn svg { width: 16px; height: 16px; }
+  .btn-primary { background: var(--mbc-navy); color: var(--mbc-white); }
+  .btn-primary:hover { background: var(--mbc-navy-deep); }
+  .btn-secondary { background: var(--panel); color: var(--mbc-navy); border-color: var(--mbc-navy); }
+  .btn-secondary:hover { background: var(--mbc-electric-soft); }
+  .btn-ghost { background: transparent; color: var(--mbc-navy); }
+  .btn-ghost:hover { background: var(--mbc-electric-soft); }
+  .btn-peligro { background: var(--bad); color: var(--mbc-white); }
+  .btn-sm { padding: var(--e-2) var(--e-3); font-size: var(--t-2); }
+  .btn[aria-pressed="true"] { background: var(--mbc-electric-soft); border-color: var(--mbc-electric); color: var(--mbc-navy); }
+
+  /* Tarjeta */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--e-5); }
+  .card-rotulo { font-size: var(--t-1); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); margin: 0 0 var(--e-1); }
+  .card-titulo { font-size: var(--t-5); font-weight: 700; color: var(--mbc-navy); margin: 0 0 var(--e-2); }
+  .card-texto { font-size: var(--t-4); color: var(--text-dim); margin: 0; }
+
+  /* Chips y etiquetas */
+  .chip {
+    display: inline-flex; align-items: center; gap: var(--e-1);
+    font-size: var(--t-1); font-weight: 600;
+    padding: 2px var(--e-2);
+    border-radius: var(--pill);
+    background: var(--mbc-electric-soft); color: var(--mbc-navy);
+  }
+  .chip.neutral { background: var(--bg); color: var(--text-dim); border: 1px solid var(--line); }
+  .tag { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-1); font-weight: 600; color: var(--text); }
+  .tag::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
+  .tag.ok::before { background: var(--ok); }
+  .tag.bad::before { background: var(--bad); }
+  .tag.warn::before { background: var(--warn); }
+
+  /* Pestañas */
+  .tabs { display: flex; gap: var(--e-1); border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tab {
+    font: 600 var(--t-3) var(--font); color: var(--text-dim);
+    background: none; border: 0; border-bottom: 3px solid transparent;
+    padding: var(--e-3) var(--e-4); cursor: pointer; white-space: nowrap;
+  }
+  .tab[aria-selected="true"] { color: var(--mbc-navy); border-bottom-color: var(--mbc-electric); }
+
+  /* Avisos */
+  .aviso {
+    display: flex; gap: var(--e-3); align-items: flex-start;
+    border-radius: var(--radius-sm); padding: var(--e-3) var(--e-4);
+    background: var(--mbc-electric-soft); color: var(--text); font-size: var(--t-3);
+  }
+  .aviso svg { flex: none; width: 18px; height: 18px; color: var(--mbc-electric); }
+  .aviso p { margin: 0; }
+  .aviso-titulo { font-weight: 700; }
+  .aviso.ok { background: var(--ok-soft); } .aviso.ok svg { color: var(--ok); }
+  .aviso.bad { background: var(--bad-soft); } .aviso.bad svg { color: var(--bad); }
+  .aviso.warn { background: var(--warn-soft); } .aviso.warn svg { color: var(--warn-text); }
+
+  /* Tabla */
+  .tabla-scroll { overflow-x: auto; }
+  .tabla { width: 100%; border-collapse: collapse; font-size: var(--t-3); }
+  .tabla th { text-align: left; font-size: var(--t-1); text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); padding: var(--e-2) var(--e-3); border-bottom: 1px solid var(--line); }
+  .tabla td { padding: var(--e-2) var(--e-3); border-bottom: 1px solid var(--line); vertical-align: top; }
+  .tabla .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Apunte experto */
+  details.metodo { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+  details.metodo > summary { cursor: pointer; padding: var(--e-3) var(--e-4); font-weight: 600; font-size: var(--t-3); color: var(--mbc-navy); }
+  .metodo-cuerpo { padding: 0 var(--e-4) var(--e-4); font-size: var(--t-3); color: var(--text-dim); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+}

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prototipos · Simulador FAPI 2.0 Perú</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/mbc-tokens.css">
+  <link rel="stylesheet" href="../assets/mbc-ui.css">
+  <link rel="stylesheet" href="prototipos.css">
+</head>
+<body>
+  <main class="pagina">
+    <header class="cabecera">
+      <div>
+        <p class="cabecera-rotulo">Sistema de Finanzas Abiertas del Perú · Perfil FAPI 2.0</p>
+        <h1>Prototipos del simulador de <span class="hl">PAR, RAR y Grant Management</span></h1>
+        <p>Elige, para cada paso de cada flujo, la propuesta de pantalla móvil que prefieras. Debajo de cada paso, en «Apunte experto», está lo que el panel técnico mostrará. Datos y entidades ficticios.</p>
+      </div>
+      <span class="logo-mbc" aria-label="MBC">MBC</span>
+    </header>
+
+    <nav class="barra-flujos" aria-label="Flujos">
+      <div class="tabs" id="nav-flujos"></div>
+    </nav>
+
+    <div id="contenido" class="pagina"></div>
+
+    <div class="resumen-eleccion" role="status">
+      <span id="cuenta-eleccion">0 elecciones</span>
+      <button class="btn btn-secondary btn-sm" type="button" id="aplicar-propuestas">Aplicar propuestas</button>
+      <button class="btn btn-primary btn-sm" type="button" id="copiar-eleccion">Copiar elección</button>
+    </div>
+  </main>
+  <script type="module" src="prototipos.js"></script>
+</body>
+</html>
