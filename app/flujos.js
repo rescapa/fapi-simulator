@@ -82,6 +82,7 @@ async function cerrarAutorizacion(ctx, jarm, { destino = 'tokens', despues } = {
   if (j.error === 'access_denied') {
     if (/firmas/.test(j.descripcion)) return errorERD(ctx, 'La solicitud caducó', 'No se completaron las firmas necesarias en 24 horas. Puedes iniciarla de nuevo.', { estado: 303, cuerpo: { error: j.error, error_description: j.descripcion } });
     if (/decaída/.test(j.descripcion)) return errorERD(ctx, 'La solicitud caducó', 'Pasaron más de 20 minutos desde que Finanzia la inició. Vuelve a intentarlo.', { estado: 303, cuerpo: { error: j.error, error_description: j.descripcion } });
+    if (/poderes/.test(j.descripcion)) return errorERD(ctx, 'La solicitud decayó', 'Uno de los apoderados ya no tiene poderes vigentes. No se ha compartido ningún dato.', { estado: 303, cuerpo: { error: j.error, error_description: j.descripcion } });
     if (/apoderado/.test(j.descripcion)) return errorERD(ctx, 'La empresa no autorizó el acceso', 'Uno de los apoderados de Comercial Lima SAC rechazó la solicitud. No se ha compartido ningún dato.', { estado: 303, cuerpo: { error: j.error, error_description: j.descripcion } });
     return 'cancelado';
   }
@@ -180,7 +181,7 @@ function fichaERD(ctx, { arriba = '', pie = '', extra = '', nuevos = [] } = {}) 
   const hasta = new Date(g.validTo).getTime();
   const avance = Math.min(100, Math.max(2, ((reloj.ahora() - desde) / (hasta - desde)) * 100));
   const estado = tagEstado(g.estado);
-  const lineas = ad.flatMap((o) => o.identifier.map((id) => `${descProducto(producto(id))} · ${o.actions.filter((a) => !/List$/.test(a)).map((a) => [minus(etiquetaAction(o.type, a)), nuevos.includes(a)]).map(([t, n]) => (n ? `<strong>${t}</strong>` : t)).join(', ')}`));
+  const lineas = ad.flatMap((o) => o.identifier.map((id) => `${descProducto(producto(id))} · ${o.actions.map((a) => [minus(etiquetaAction(o.type, a)), nuevos.includes(a)]).map(([t, n]) => (n ? `<strong>${t}</strong>` : t)).join(', ')}`));
   return movil({
     titulo: B(ctx), sub: estado,
     cuerpo: `${arriba}
@@ -283,7 +284,9 @@ const pasoBancosERD = (siguiente, { soloActivos = false } = {}) => {
   };
 };
 
-const funcFicha = (ctx) => `${ctx.renovado ? 'Como su access token había caducado (600 s), Finanzia lo ha renovado con el refresh token. Después ha' : 'Finanzia ha'} consultado el grant por mTLS con su token (scope grant_management_query), sin pedir a la usuaria que se autentique ante ${B(ctx)}. Recibe estado, alcance y vigencia, nunca datos de las cuentas.`;
+const funcFicha = (ctx) => (ctx.consultaFallida
+  ? `Finanzia no ha podido consultar el grant: ${ctx.consultaFallida.estado} ${ctx.consultaFallida.cuerpo?.error || ''}. Un grant fuera de Authorised rechaza la renovación y la consulta (Cap. 8.5); la ficha muestra el último estado que Finanzia conoce.`
+  : `${ctx.renovado ? 'Como su access token había caducado (600 s), Finanzia lo ha renovado con el refresh token. Después ha' : 'Finanzia ha'} consultado el grant por mTLS con su token (scope grant_management_query), sin pedir a la usuaria que se autentique ante ${B(ctx)}. Recibe estado, alcance y vigencia, nunca datos de las cuentas.`);
 const fichaConsultada = (resto) => ({
   titulo: 'Ficha del consentimiento en Finanzia', quien: 'ERD → AS (query, sin el usuario)',
   refs: ['Cap. 8.3', 'Cap. 8.5'],
@@ -410,7 +413,7 @@ const pasosAlta = {
     acciones: {
       elegir: async (ctx, clave) => {
         await E.elegirEntidad(ctx, ENTIDADES[clave] ? clave : 'andino');
-        await E.descubrir(ctx);
+        if (!(await E.descubrir(ctx))) return errorERD(ctx, `No podemos conectar con ${B(ctx)}`, 'La entidad no está habilitada o su configuración no es válida. No se ha enviado ningún dato.');
         ctx.ad = E.adAlta(ctx);
         return 'resumen';
       }
@@ -451,7 +454,7 @@ const pasosAlta = {
       app: 'epd', titulo: 'Finanzia (ficticia) solicita acceso', sub: esEmpresa(ctx) ? `Productos de ${EMPRESA}` : '',
       cuerpo: `${esEmpresa(ctx) ? aviso('warn', 'usuarios', 'Requiere varias firmas', 'Según los poderes registrados, esta autorización necesita 2 de 3 apoderados.') : ''}
         ${bloque('Finalidad', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}
-        ${ctx.ad.map((o) => bloque(`${TYPES[o.type].nombre} · ${o.actions.filter((a) => !/List$/.test(a)).map((a) => minus(etiquetaAction(o.type, a))).join(', ')}`,
+        ${ctx.ad.map((o) => bloque(`${TYPES[o.type].nombre} · ${o.actions.map((a) => minus(etiquetaAction(o.type, a))).join(', ')}`,
           `<div class="lista-m">${productosDe(ctx, o.type).map((p) => fila({ ico: o.type === CUENTAS ? 'cuenta' : 'tarjeta', t: descProducto(p), s: p.saldo !== undefined ? soles(p.saldo) : `Línea ${soles(p.linea)}`, accion: 'alternar', arg: p.id, fin: casilla(ctx.seleccion.has(p.id)), marcado: ctx.seleccion.has(p.id) })).join('')}</div>`)).join('')}
         ${bloque('Vigencia', `<p>${fecha(ctx.ad[0].validFrom)} – ${fecha(ctx.ad[0].validTo)} · semanal</p>`)}`,
       pie: `${btn('Autorizar', 'autorizar', { deshabilitado: !ctx.seleccion.size })}${btn('Rechazar', 'rechazar', { tipo: 'ghost' })}`
@@ -602,7 +605,7 @@ const pasosConjunta = {
     acciones: {
       abrir: () => {
         reloj.avanzar(2 * 3600);
-        registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo: 'Pasan 2 h hasta que Jorge abre la notificación (reloj simulado)', nota: 'Las firmas deben completarse en 24 h desde la primera (Cap. 8.8). El plazo de 20 min no aplica a la actuación conjunta (Cap. 8.2).' });
+        registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo: 'Pasan 2 h hasta que Jorge abre la notificación (reloj simulado)', nota: 'Las firmas deben completarse en un plazo máximo de 24 h (Cap. 8.8); el simulador las cuenta desde la primera firma. El plazo de 20 min no aplica a la actuación conjunta (Cap. 8.2).' });
         return 'jorge-sca';
       }
     }
@@ -737,7 +740,7 @@ const pasosAmpliar = {
   },
   ampliado: {
     titulo: 'Resultado de la ampliación', quien: 'AS → ERD (JARM) · ERD → AS (token) · ERD → RS',
-    func: (ctx) => `${B(ctx)} amplió el grant (merge) sin cambiar el grant_id. El nuevo canje invalidó la familia de refresh tokens anterior, así que renovar con el antiguo se rechaza. La API de sobregiro ya responde.`,
+    func: (ctx) => `${B(ctx)} amplió el grant (merge) sin cambiar el grant_id. Al aprobarse, la operación invalidó los tokens anteriores, así que renovar con el refresh token antiguo se rechaza. La API de sobregiro ya responde.`,
     refs: ['Cap. 8.5', 'Cap. 8.6'],
     pantalla: (ctx) => fichaERD(ctx, {
       nuevos: [NUEVA],

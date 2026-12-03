@@ -63,18 +63,30 @@ export async function descubrir(ctx) {
     respuesta: { estado: 200, cuerpo: { organization_id: EPD.id, organization_name: nombreEntidad(EPD), roles: p.roles, status: p.estado === 'Habilitado' ? 'Enabled' : p.estado, issuer: p.issuer, metadata: p.metadata, jwks_uri: p.jwksUri } },
     comprobaciones: [{ texto: 'Participante habilitado con rol EPD', ref: 'Cap. 2.3.1', ok: p.estado === 'Habilitado' && p.roles.includes('EPD') }]
   });
+  const habilitada = p.estado === 'Habilitado' && p.roles.includes('EPD');
   const meta = metadataAS(ctx.m);
+  const alias = meta.mtls_endpoint_aliases || {};
+  const comprobaciones = [
+    { texto: 'issuer de la metadata = issuer registrado en el Directorio', ref: 'Cap. 2.4', ok: meta.issuer === p.issuer },
+    { texto: 'mtls_endpoint_aliases con PAR, token y grants: Finanzia usará esos endpoints', ref: 'Cap. 2.4 · RFC 8705 §5', ok: ['pushed_authorization_request_endpoint', 'token_endpoint', 'grant_management_endpoint'].every((k) => alias[k]) },
+    { texto: `acr_values_supported incluye ${ACR} y claims_supported incluye acr y amr`, ref: 'Cap. 2.4 · Anexo 1 · 6', ok: !!meta.acr_values_supported?.includes(ACR) && ['acr', 'amr'].every((x) => meta.claims_supported?.includes(x)) },
+    { texto: `authorization_details_types_supported: ${(meta.authorization_details_types_supported || []).join(', ')}`, ref: 'Cap. 7 · RFC 9396 §10', ok: !!meta.authorization_details_types_supported?.length }
+  ];
   registro.añadir({
     tipo: 'http', de: 'erd', a: 'as', titulo: 'Metadata del AS (RFC 8414)',
-    peticion: { metodo: 'GET', url: p.metadata }, respuesta: { estado: 200, cuerpo: meta },
-    comprobaciones: [
-      { texto: 'issuer de la metadata = issuer registrado en el Directorio', ref: 'Cap. 2.4', ok: meta.issuer === p.issuer },
-      { texto: 'Se usarán los mtls_endpoint_aliases para PAR, token y grants', ref: 'Cap. 2.4 · RFC 8705 §5', ok: true },
-      { texto: 'Publica acr_values_supported y claims_supported con acr y amr', ref: 'Cap. 2.4', ok: meta.claims_supported.includes('acr') },
-      { texto: `authorization_details_types_supported: ${meta.authorization_details_types_supported.join(', ')}`, ref: 'Cap. 7 · RFC 9396 §10', ok: true }
-    ]
+    peticion: { metodo: 'GET', url: p.metadata }, respuesta: { estado: 200, cuerpo: meta }, comprobaciones,
+    error: !comprobaciones.every((x) => x.ok)
   });
+  // Una contraparte no habilitada o con metadata incoherente no se usa (Cap. 2.3).
+  if (!habilitada || !comprobaciones.every((x) => x.ok)) return false;
   ctx.metadata = meta;
+  return true;
+}
+
+// Cap. 2.4: los endpoints del AS se toman de su metadata (mtls_endpoint_aliases para los que van por mTLS).
+function endpoint(ctx, nombre) {
+  const meta = ctx.metadata?.issuer === epd(ctx.m).issuer ? ctx.metadata : metadataAS(ctx.m);
+  return nombre === 'authorization_endpoint' ? meta.authorization_endpoint : meta.mtls_endpoint_aliases[nombre];
 }
 
 // ---------- RAR ----------
@@ -109,14 +121,14 @@ export async function solicitar(ctx, { accion, grantId, ad, scope }) {
   };
   const request = await firmarJWT({ typ: 'oauth-authz-req+jwt' }, r, ctx.m.k.erd);
   const cuerpo = { client_id: ERD.clientId, request };
-  const url = `${epd(ctx.m).mtls}/par`;
+  const url = endpoint(ctx, 'pushed_authorization_request_endpoint');
   const res = await recibir(ctx, 'POST', url, await AS.par(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) }));
   ctx.requestUri = res.estado === 201 ? res.cuerpo.request_uri : null;
   return res;
 }
 
 export function redirigir(ctx) {
-  const url = `${epd(ctx.m).issuer}/authorize?client_id=${ERD.clientId}&request_uri=${encodeURIComponent(ctx.requestUri)}`;
+  const url = `${endpoint(ctx, 'authorization_endpoint')}?client_id=${ERD.clientId}&request_uri=${encodeURIComponent(ctx.requestUri)}`;
   registro.añadir({
     tipo: 'http', de: 'erd', a: 'usuario', titulo: `Redirección del navegador a ${epd(ctx.m).nombre}`,
     respuesta: { estado: 303, cabeceras: { Location: url }, cuerpo: '' },
@@ -180,11 +192,17 @@ async function validarIdToken(ctx, idToken) {
   const v = await verificarJWT(idToken, ctx.m.directorio[epd(ctx.m).id].clave);
   const c = v.contenido || {};
   ok('Firma del ID Token con la clave del AS', 'Cap. 4.2', v.ok);
-  ok('iss y aud correctos', 'OIDC Core §3.1.3.7', c.iss === epd(ctx.m).issuer && c.aud === ERD.clientId);
-  ok(`acr = ${ACR}`, 'Cap. 8.9 · Anexo 1 · 6', c.acr === ACR);
-  ok(`amr con métodos válidos: ${(c.amr || []).map((x) => AMR[x] || x).join(', ')}`, 'Anexo 1 · 6.2', Array.isArray(c.amr) && c.amr.every((x) => AMR[x]));
-  registro.añadir({ tipo: 'interno', de: 'erd', a: 'erd', titulo: 'La ERD valida el ID Token (acr y amr)', jwts: [{ etiqueta: 'ID Token', token: idToken, verificado: v.ok }], comprobaciones: lista, error: !lista.every((x) => x.ok) });
-  return lista.every((x) => x.ok);
+  ok('iss y aud correctos', 'Cap. 4.2 · OIDC Core §3.1.3.7', c.iss === epd(ctx.m).issuer && c.aud === ERD.clientId);
+  ok('ID Token no caducado (exp)', 'Cap. 4.2 · OIDC Core §3.1.3.7', Number.isInteger(c.exp) && c.exp > reloj.segundos());
+  ok('Sin nonce: Finanzia no lo envió en la solicitud', 'Cap. 4.2', !('nonce' in c));
+  ok(`acr = ${ACR}`, 'Cap. 4.2 · Anexo 1 · 6.1', c.acr === ACR);
+  ok(`amr presente e incluye mfa: ${(c.amr || []).map((x) => AMR[x] || x).join(', ')}`, 'Cap. 4.2 · Anexo 1 · 6.2', Array.isArray(c.amr) && c.amr.includes('mfa'));
+  const valido = lista.every((x) => x.ok);
+  registro.añadir({
+    tipo: 'interno', de: 'erd', a: 'erd', titulo: 'La ERD valida el ID Token (acr y amr)', jwts: [{ etiqueta: 'ID Token', token: idToken, verificado: v.ok }], comprobaciones: lista, error: !valido,
+    ...(valido ? {} : { nota: 'Con un ID Token no válido, Finanzia no considera autenticada a la usuaria ni usa los tokens recibidos (Cap. 4.2).' })
+  });
+  return valido;
 }
 
 export async function canjear(ctx, code, destino = 'tokens') {
@@ -195,9 +213,11 @@ export async function canjear(ctx, code, destino = 'tokens') {
   }
   const verificador = m.escenario === 'pkce-erroneo' ? `${ctx.verificador.slice(0, -6)}XXXXXX` : ctx.verificador;
   const cuerpo = { grant_type: 'authorization_code', code, redirect_uri: ERD.redirectUri, code_verifier: verificador, client_id: ERD.clientId };
-  const url = `${epd(ctx.m).mtls}/token`;
+  const url = endpoint(ctx, 'token_endpoint');
   const r = await recibir(ctx, 'POST', url, await AS.token(m, { mtls: m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) }));
   if (r.estado !== 200) return r;
+  // El ID Token se valida antes de usar nada de la respuesta (Cap. 4.2).
+  if (!(await validarIdToken(ctx, r.cuerpo.id_token))) return { estado: 400, cuerpo: { error: 'invalid_id_token', error_description: 'ID Token no válido: tokens descartados' } };
   if (destino === 'tokens' && ctx.tokens?.refresh && r.cuerpo.refresh_token) ctx.refreshAnterior = ctx.tokens.refresh;
   ctx[destino] = {
     access: r.cuerpo.access_token, id: r.cuerpo.id_token,
@@ -205,13 +225,12 @@ export async function canjear(ctx, code, destino = 'tokens') {
   };
   // La respuesta del token trae el alcance vigente del grant (Cap. 8.4): la ficha de la ERD se actualiza con él.
   if (destino === 'tokens' && r.cuerpo.authorization_details) ctx.consulta = { grant_id: r.cuerpo.grant_id, authorization_details: r.cuerpo.authorization_details };
-  await validarIdToken(ctx, r.cuerpo.id_token);
   return r;
 }
 
 export async function renovar(ctx, refresh = ctx.tokens?.refresh) {
   const cuerpo = { grant_type: 'refresh_token', refresh_token: refresh, client_id: ERD.clientId };
-  const url = `${epd(ctx.m).mtls}/token`;
+  const url = endpoint(ctx, 'token_endpoint');
   const r = await recibir(ctx, 'POST', url, await AS.token(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) }));
   // El access token nuevo sustituye al anterior (Cap. 8.6), salvo en la demostración con un refresh antiguo.
   if (r.estado === 200 && refresh === ctx.tokens?.refresh) ctx.tokens.access = r.cuerpo.access_token;
@@ -273,16 +292,24 @@ export function iniciarSesionERD(ctx) {
   });
 }
 export async function consultar(ctx) {
-  ctx.renovado = !!(await asegurarAccess(ctx)) || ctx.renovado;
-  const url = `${epd(ctx.m).mtls}/grants/${ctx.tokens.grantId}`;
+  ctx.consultaFallida = null;
+  const renovacion = await asegurarAccess(ctx);
+  if (renovacion && renovacion.estado !== 200) {
+    // Cap. 8.5: un grant fuera de Authorised rechaza la renovación con un error explícito.
+    ctx.consultaFallida = renovacion;
+    return renovacion;
+  }
+  ctx.renovado = !!renovacion || ctx.renovado;
+  const url = `${endpoint(ctx, 'grant_management_endpoint')}/${ctx.tokens.grantId}`;
   const cab = await cabeceras(ctx, 'GET', url, '', true, `Bearer ${ctx.tokens.access}`);
   const r = await recibir(ctx, 'GET', url, await AS.consultarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId: ctx.tokens.grantId, cabeceras: cab }));
   if (r.estado === 200) ctx.consulta = r.cuerpo;
+  else ctx.consultaFallida = r;
   return r;
 }
 
 export async function revocar(ctx) {
-  const url = `${epd(ctx.m).mtls}/grants/${ctx.tokens.grantId}`;
+  const url = `${endpoint(ctx, 'grant_management_endpoint')}/${ctx.tokens.grantId}`;
   const cab = await cabeceras(ctx, 'DELETE', url, '', true, `Bearer ${ctx.revocacion.access}`);
   return recibir(ctx, 'DELETE', url, await AS.revocarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.revocacion.access, grantId: ctx.tokens.grantId, cabeceras: cab }));
 }

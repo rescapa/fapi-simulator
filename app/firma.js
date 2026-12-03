@@ -52,7 +52,7 @@ const PANTALLAS = {
   firmado: () => fin('check', 'ok', 'Firma registrada', 'Se han completado las firmas necesarias. Finanzia ya puede acceder a los datos autorizados de la empresa.'),
   rechazado: () => fin('x', 'bad', 'Has rechazado la solicitud', 'La solicitud decae y Finanzia no recibirá ningún dato.'),
   resuelta: () => fin('info', '', 'Esta solicitud ya está resuelta', 'No necesita más firmas. Puedes cerrar esta página.'),
-  caducada: () => fin('reloj', 'bad', 'La solicitud ha caducado', 'Pasaron más de 24 horas desde la primera firma (Cap. 8.8).'),
+  caducada: () => fin('reloj', 'bad', 'La solicitud ha caducado', 'Se superó el plazo máximo de 24 horas para completar las firmas (Cap. 8.8).'),
   error: ({ error }) => fin('alerta', 'bad', 'No se pudo abrir la solicitud', escapar(error))
 };
 
