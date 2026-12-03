@@ -215,7 +215,7 @@ function especificacionAS(e, v) {
 }
 
 // ---------- Resource Server ----------
-const DATOS = {
+export const DATOS = {
   ReadAccountList: { data: [{ accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' }] },
   ReadAccountInformation: { data: { accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' } },
   ReadAccountBalances: { data: { accountId: 'ACC-4821', available: { amount: '8210.50', currency: 'PEN' } } },

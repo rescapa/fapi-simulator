@@ -4,6 +4,30 @@
 // firmado los calcula el cliente (en el simulador, la consola).
 import { ENDPOINTS, CARPETAS, entorno, requestObjectAlta, CAPTURADAS } from './catalogo.js';
 import { ENTIDADES } from '../../core/entidades.js';
+import { ejemplos } from './ejemplos.js';
+
+const ESTADOS = { 200: 'OK', 201: 'Created', 204: 'No Content', 303: 'See Other', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found' };
+
+// Ejemplos guardados (pestaña «Examples» de Postman): la respuesta correcta y los errores del Anexo 4.
+function respuestas(e, request) {
+  return ejemplos(e).map((x) => {
+    const firmada = e.mtls && x.codigo !== 303;
+    const cuerpo = x.cuerpo === '' || x.cuerpo === undefined ? '' : typeof x.cuerpo === 'string' ? x.cuerpo : JSON.stringify(x.cuerpo, null, 2);
+    const header = [
+      ...(cuerpo && !x.html ? [{ key: 'Content-Type', value: 'application/json' }] : x.html ? [{ key: 'Content-Type', value: 'text/html; charset=utf-8' }] : []),
+      ...(e.mtls || e.firma ? [{ key: 'x-fapi-interaction-id', value: '93bac548-d2de-4546-b106-880a5018460d' }] : []),
+      ...(firmada && cuerpo ? [{ key: 'Content-Digest', value: 'sha-256=:<SHA-256 del cuerpo>:' }] : []),
+      ...(firmada ? [{ key: 'Signature-Input', value: `sig1=("@status"${cuerpo ? ' "content-digest"' : ''} "@method";req "@target-uri";req);created=<unix>;keyid="sig-as-andino-2026-11";tag="fapi-2-response"` }, { key: 'Signature', value: 'sig1=:<firma ES256 de la EPD>:' }] : []),
+      ...Object.entries(x.cabeceras || {}).map(([key, value]) => ({ key, value }))
+    ];
+    return {
+      name: x.nombre, originalRequest: request, status: ESTADOS[x.codigo] || '', code: x.codigo,
+      _postman_previewlanguage: x.html ? 'html' : cuerpo ? 'json' : 'text', header, cookie: [],
+      body: x.motivo ? (cuerpo ? `${cuerpo}` : `(${x.motivo})`) : cuerpo,
+      ...(x.motivo ? { description: x.motivo } : {})
+    };
+  });
+}
 
 const ESQUEMA = 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json';
 
@@ -59,10 +83,13 @@ export function coleccion() {
     info: { name: 'Simulador FAPI 2.0 Perú · SFA (referencia)', description: AVISO, schema: ESQUEMA },
     item: CARPETAS.map((c) => ({
       name: c,
-      item: ENDPOINTS.filter((e) => e.carpeta === c).map((e) => ({
-        name: e.nombre,
-        request: { method: e.metodo, header: cabeceras(e), url: url(e.url), ...(cuerpo(e) ? { body: cuerpo(e) } : {}), description: e.descripcion }
-      }))
+      item: ENDPOINTS.filter((e) => e.carpeta === c).map((e) => {
+        const request = { method: e.metodo, header: cabeceras(e), url: url(e.url), ...(cuerpo(e) ? { body: cuerpo(e) } : {}) };
+        const lista = ejemplos(e);
+        const motivos = lista.filter((x) => x.codigo >= 300).map((x) => `- **${x.nombre}**: ${x.motivo || ''}`).join('\n');
+        const descripcion = motivos ? `${e.descripcion}\n\n**Respuestas de error (Anexo 4)**\n${motivos}` : e.descripcion;
+        return { name: e.nombre, request: { ...request, description: descripcion }, response: respuestas(e, request) };
+      })
     })),
     variable: [...Object.keys(entorno('andino')), ...CAPTURADAS].map((key) => ({ key, value: '' }))
   };
