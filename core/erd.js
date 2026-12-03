@@ -1,7 +1,7 @@
 // Cliente OAuth de la ERD (Finanzia, ficticia).
 import { registro, comprobador } from './registro.js';
 import { reloj } from './reloj.js';
-import { firmarJWT, verificarJWT, decodificarJWT, pkce, firmarMensaje } from './cripto.js';
+import { firmarJWT, verificarJWT, decodificarJWT, pkce, firmarPeticion, verificarRespuesta } from './cripto.js';
 import { uuid, aleatorio, b64url, formulario, inicioDelDia, sumarMeses } from './util.js';
 import { CUENTAS, TARJETAS, ACR, AMR } from './catalogo.js';
 import { ERD, DIRECTORIO, metadataAS, estadoGrant, epd, perfil } from './sfa.js';
@@ -14,10 +14,24 @@ export const SCOPE_ALTA = 'openid offline_access grant_management_query';
 
 const nota = (titulo, texto) => registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo, nota: texto });
 
-async function cabeceras(ctx, metodo, url, cuerpo, firmar = true) {
+// Toda petición de la ERD va firmada (RFC 9421, tag fapi-2-request) con su clave de Firma JWS.
+async function cabeceras(ctx, metodo, url, cuerpo, firmar = true, autorizacion) {
   const base = { 'x-fapi-interaction-id': uuid() };
   if (cuerpo) base['Content-Type'] = 'application/x-www-form-urlencoded';
-  return firmar ? { ...base, ...(await firmarMensaje(metodo, url, cuerpo, ctx.m.k.erd)) } : base;
+  return firmar ? { ...base, ...(await firmarPeticion({ metodo, url, cuerpo, autorizacion }, ctx.m.k.erd)) } : base;
+}
+
+// La ERD verifica la firma de la respuesta (tag fapi-2-response, ligada a su petición con ;req)
+// con la clave del jwks_uri de la EPD antes de procesarla; si no verifica, la descarta.
+async function recibir(ctx, metodo, url, r) {
+  const v = await verificarRespuesta(r, { metodo, url }, ctx.m.directorio[epd(ctx.m).id].clave);
+  const e = registro.todas().findLast((x) => x.tipo === 'http' && x.de === 'erd' && x.peticion?.url === url && x.respuesta?.cabeceras?.Signature === r.cabeceras?.Signature);
+  if (e) {
+    (e.comprobaciones ||= []).push({ texto: `La ERD verifica la firma HTTP de la respuesta (RFC 9421, tag fapi-2-response) con el JWKS de la EPD${v.ok ? '' : `: ${v.motivo}`}`, ref: 'Cap. 4.2', ok: v.ok });
+    if (!v.ok) e.error = true;
+    registro.actualizar(e);
+  }
+  return v.ok ? r : { estado: 502, cuerpo: { error: 'invalid_signature', error_description: `Respuesta descartada: ${v.motivo}` } };
 }
 
 export function nuevoContexto(m) {
@@ -96,7 +110,7 @@ export async function solicitar(ctx, { accion, grantId, ad, scope }) {
   const request = await firmarJWT({ typ: 'oauth-authz-req+jwt' }, r, ctx.m.k.erd);
   const cuerpo = { client_id: ERD.clientId, request };
   const url = `${epd(ctx.m).mtls}/par`;
-  const res = await AS.par(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) });
+  const res = await recibir(ctx, 'POST', url, await AS.par(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) }));
   ctx.requestUri = res.estado === 201 ? res.cuerpo.request_uri : null;
   return res;
 }
@@ -182,7 +196,7 @@ export async function canjear(ctx, code, destino = 'tokens') {
   const verificador = m.escenario === 'pkce-erroneo' ? `${ctx.verificador.slice(0, -6)}XXXXXX` : ctx.verificador;
   const cuerpo = { grant_type: 'authorization_code', code, redirect_uri: ERD.redirectUri, code_verifier: verificador, client_id: ERD.clientId };
   const url = `${epd(ctx.m).mtls}/token`;
-  const r = await AS.token(m, { mtls: m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) });
+  const r = await recibir(ctx, 'POST', url, await AS.token(m, { mtls: m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) }));
   if (r.estado !== 200) return r;
   if (destino === 'tokens' && ctx.tokens?.refresh && r.cuerpo.refresh_token) ctx.refreshAnterior = ctx.tokens.refresh;
   ctx[destino] = {
@@ -198,7 +212,7 @@ export async function canjear(ctx, code, destino = 'tokens') {
 export async function renovar(ctx, refresh = ctx.tokens?.refresh) {
   const cuerpo = { grant_type: 'refresh_token', refresh_token: refresh, client_id: ERD.clientId };
   const url = `${epd(ctx.m).mtls}/token`;
-  const r = await AS.token(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) });
+  const r = await recibir(ctx, 'POST', url, await AS.token(ctx.m, { mtls: ctx.m.huellaErd, cuerpo, cabeceras: await cabeceras(ctx, 'POST', url, formulario(cuerpo)) }));
   // El access token nuevo sustituye al anterior (Cap. 8.6), salvo en la demostración con un refresh antiguo.
   if (r.estado === 200 && refresh === ctx.tokens?.refresh) ctx.tokens.access = r.cuerpo.access_token;
   return r;
@@ -220,8 +234,9 @@ export async function api(ctx, ruta, tokenTexto = ctx.tokens?.access) {
   const m = ctx.m;
   const url = `${epd(ctx.m).api}${ruta}`;
   const mtls = m.escenario === 'cert-distinto' ? m.huellaOtro : m.huellaErd;
-  const cab = { Authorization: 'Bearer eyJ…', ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http')) };
-  return AS.llamarRS(m, { mtls, tokenTexto, ruta, cabeceras: cab });
+  // En el inspector el token se abrevia; la firma cubre la cabecera Authorization completa.
+  const cab = { Authorization: 'Bearer eyJ…', ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http', tokenTexto && `Bearer ${tokenTexto}`)) };
+  return recibir(ctx, 'GET', url, await AS.llamarRS(m, { mtls, tokenTexto, ruta, cabeceras: cab }));
 }
 
 export async function cargarDatos(ctx) {
@@ -259,13 +274,17 @@ export function iniciarSesionERD(ctx) {
 }
 export async function consultar(ctx) {
   ctx.renovado = !!(await asegurarAccess(ctx)) || ctx.renovado;
-  const r = await AS.consultarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId: ctx.tokens.grantId });
+  const url = `${epd(ctx.m).mtls}/grants/${ctx.tokens.grantId}`;
+  const cab = await cabeceras(ctx, 'GET', url, '', true, `Bearer ${ctx.tokens.access}`);
+  const r = await recibir(ctx, 'GET', url, await AS.consultarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId: ctx.tokens.grantId, cabeceras: cab }));
   if (r.estado === 200) ctx.consulta = r.cuerpo;
   return r;
 }
 
-export function revocar(ctx) {
-  return AS.revocarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.revocacion.access, grantId: ctx.tokens.grantId });
+export async function revocar(ctx) {
+  const url = `${epd(ctx.m).mtls}/grants/${ctx.tokens.grantId}`;
+  const cab = await cabeceras(ctx, 'DELETE', url, '', true, `Bearer ${ctx.revocacion.access}`);
+  return recibir(ctx, 'DELETE', url, await AS.revocarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.revocacion.access, grantId: ctx.tokens.grantId, cabeceras: cab }));
 }
 
 // ---------- Precondición: alta silenciosa con los mismos controles ----------

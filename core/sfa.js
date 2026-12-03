@@ -2,7 +2,7 @@
 // Todas las entidades y datos son ficticios.
 import { registro, comprobador } from './registro.js';
 import { reloj } from './reloj.js';
-import { generarClaves, firmarJWT, verificarJWT, decodificarJWT, huellaCertificado, verificarMensaje } from './cripto.js';
+import { generarClaves, firmarJWT, verificarJWT, decodificarJWT, huellaCertificado, verificarPeticion, firmarRespuesta } from './cripto.js';
 import { aleatorio, uuid, sha256, b64url, sumarMeses, formulario } from './util.js';
 import { TYPES, ACTIONS, FINALIDADES, RUTAS, CUENTAS, TARJETAS, ACR } from './catalogo.js';
 import { ENTIDADES, CLAVES_ENTIDAD, entidad, urls, kidAS, producto, productosDe } from './entidades.js';
@@ -178,6 +178,17 @@ function http(de, a, titulo, peticion, respuesta, extra = {}) {
 }
 const error = (estado, codigo, descripcion) => ({ estado, cuerpo: descripcion ? { error: codigo, error_description: descripcion } : { error: codigo } });
 
+// Firma HTTP (RFC 9421) de la petición de la ERD, verificada con la clave de su jwks_uri (Cap. 4.2).
+async function firmaPeticion(m, peticion, ok, autorizacion) {
+  const v = await verificarPeticion({ metodo: peticion.metodo, url: peticion.url, cuerpo: peticion.cuerpo, autorizacion }, peticion.cabeceras, m.directorio[ERD.id].clave);
+  return ok(`Firma HTTP (RFC 9421, tag fapi-2-request) y Content-Digest válidas con el JWKS de la ERD${v.ok ? '' : `: ${v.motivo}`}`, 'Cap. 4.2', v.ok);
+}
+
+// Toda respuesta del AS y del RS va firmada (tag fapi-2-response) con la clave de Firma JWS de la EPD.
+async function firmada(m, peticion, r) {
+  return { ...r, cabeceras: { ...(r.cabeceras || {}), ...(await firmarRespuesta(r, peticion, claveAS(m))) } };
+}
+
 function validarCliente(m, mtls, clientId, ok) {
   const p = m.directorio[ERD.id];
   const cert = ok('Certificado Cliente mTLS vigente y habilitado en el Directorio', 'Cap. 6.3', mtls === p.certMtls && p.estado === 'Habilitado');
@@ -261,10 +272,10 @@ export async function par(m, { mtls, cuerpo, cabeceras }) {
   const url = `${epd(m).mtls}/par`;
   const peticion = { metodo: 'POST', url, cabeceras, cuerpo: formulario(cuerpo), mtls };
   const jwts = [{ etiqueta: 'Request object', token: cuerpo.request }];
-  const fin = (r) => { http('erd', 'as', 'Solicitud PAR', peticion, r, { comprobaciones: lista, jwts }); return r; };
+  const fin = async (r) => { r = await firmada(m, peticion, r); http('erd', 'as', 'Solicitud PAR', peticion, r, { comprobaciones: lista, jwts }); return r; };
 
   if (!validarCliente(m, mtls, cuerpo.client_id, ok)) return fin(error(401, 'invalid_client'));
-  ok('Firma del mensaje HTTP y Content-Digest (FAPI 2.0 Message Signing)', 'Cap. 5.2', await verificarMensaje('POST', url, peticion.cuerpo, cabeceras, m.directorio[ERD.id].clave));
+  if (!(await firmaPeticion(m, peticion, ok))) return fin(error(401, 'invalid_signature'));
 
   const v = await verificarJWT(cuerpo.request, m.directorio[ERD.id].clave);
   jwts[0].verificado = v.ok;
@@ -565,9 +576,10 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
   const peticion = { metodo: 'POST', url, cabeceras, cuerpo: formulario(cuerpo), mtls };
   const jwts = [];
   const titulo = cuerpo.grant_type === 'refresh_token' ? 'Renovación del access token' : 'Canje del código (PKCE)';
-  const fin = (r) => { http('erd', 'as', titulo, peticion, r, { comprobaciones: lista, jwts }); return r; };
+  const fin = async (r) => { r = await firmada(m, peticion, r); http('erd', 'as', titulo, peticion, r, { comprobaciones: lista, jwts }); return r; };
 
   if (!validarCliente(m, mtls, cuerpo.client_id, ok)) return fin(error(401, 'invalid_client'));
+  if (!(await firmaPeticion(m, peticion, ok))) return fin(error(401, 'invalid_signature'));
 
   if (cuerpo.grant_type === 'refresh_token') {
     const rt = m.as.refresh.get(cuerpo.refresh_token);
@@ -649,13 +661,14 @@ function validarTokenGM(m, { mtls, tokenTexto, grantId, scope }, ok) {
   return null;
 }
 
-export function consultarGrant(m, { mtls, tokenTexto, grantId }) {
+export async function consultarGrant(m, { mtls, tokenTexto, grantId, cabeceras = {} }) {
   const { lista, ok } = comprobador();
-  const peticion = { metodo: 'GET', url: `${epd(m).mtls}/grants/${grantId}`, cabeceras: { Authorization: 'Bearer eyJ…' }, mtls };
+  const peticion = { metodo: 'GET', url: `${epd(m).mtls}/grants/${grantId}`, cabeceras: { Authorization: 'Bearer eyJ…', ...cabeceras }, mtls };
   validarCliente(m, mtls, ERD.clientId, ok);
-  const fallo = validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_query' }, ok);
+  const firma = await firmaPeticion(m, peticion, ok, `Bearer ${tokenTexto}`);
+  const fallo = firma ? validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_query' }, ok) : error(401, 'invalid_signature');
   const g = m.as.grants.get(grantId);
-  const r = fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad } };
+  const r = await firmada(m, peticion, fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad } });
   if (!fallo) ok('Solo devuelve estado, alcance y vigencia: nunca datos de las cuentas', 'Cap. 8.5', true);
   http('erd', 'as', 'Consulta del grant (query)', peticion, r, { comprobaciones: lista });
   return r;
@@ -667,12 +680,13 @@ function revocar(m, g, origen) {
   for (const rt of m.as.refresh.values()) if (rt.grantId === g.id) Object.assign(rt, { activo: false, motivo: 'revocación' });
 }
 
-export async function revocarGrant(m, { mtls, tokenTexto, grantId }) {
+export async function revocarGrant(m, { mtls, tokenTexto, grantId, cabeceras = {} }) {
   const { lista, ok } = comprobador();
-  const peticion = { metodo: 'DELETE', url: `${epd(m).mtls}/grants/${grantId}`, cabeceras: { Authorization: 'Bearer eyJ…' }, mtls };
+  const peticion = { metodo: 'DELETE', url: `${epd(m).mtls}/grants/${grantId}`, cabeceras: { Authorization: 'Bearer eyJ…', ...cabeceras }, mtls };
   validarCliente(m, mtls, ERD.clientId, ok);
-  const fallo = validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_revoke' }, ok);
-  if (fallo) { http('erd', 'as', 'Revocación del grant (DELETE)', peticion, fallo, { comprobaciones: lista }); return fallo; }
+  const firma = await firmaPeticion(m, peticion, ok, `Bearer ${tokenTexto}`);
+  const fallo = firma ? validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_revoke' }, ok) : error(401, 'invalid_signature');
+  if (fallo) { const f = await firmada(m, peticion, fallo); http('erd', 'as', 'Revocación del grant (DELETE)', peticion, f, { comprobaciones: lista }); return f; }
   const g = m.as.grants.get(grantId);
   if (g.estado === 'Revoked') {
     ok('Revocar un grant ya revocado responde 204 sin cambios', 'Anexo 4 · 4.5', true);
@@ -681,7 +695,7 @@ export async function revocarGrant(m, { mtls, tokenTexto, grantId }) {
     ok('Grant en estado Revoked (definitivo)', 'Cap. 8.3', true);
     ok('Refresh tokens invalidados al instante; los access tokens fallarán en la introspección', 'Cap. 8.7', true);
   }
-  const r = { estado: 204, cuerpo: '' };
+  const r = await firmada(m, peticion, { estado: 204, cuerpo: '' });
   http('erd', 'as', 'Revocación del grant (DELETE)', peticion, r, { comprobaciones: lista });
   await emitirEvento(m, grantId);
   return r;
@@ -818,16 +832,18 @@ function datos(ruta, coincidencia, obj) {
 export async function llamarRS(m, { mtls, tokenTexto, ruta, cabeceras }) {
   const { lista, ok } = comprobador();
   const url = `${epd(m).api}${ruta}`;
-  const e = registro.añadir({ tipo: 'http', de: 'erd', a: 'rs', titulo: `API ${ruta.replace('/v1', '')}`, peticion: { metodo: 'GET', url, cabeceras, mtls }, respuesta: null, comprobaciones: lista });
-  const cerrar = (r) => {
-    e.respuesta = { ...r, cabeceras: { 'x-fapi-interaction-id': cabeceras['x-fapi-interaction-id'], ...(r.estado === 401 ? { 'WWW-Authenticate': `Bearer error="${r.cuerpo?.error || ''}"` } : {}) } };
+  const peticion = { metodo: 'GET', url, cabeceras, mtls };
+  const e = registro.añadir({ tipo: 'http', de: 'erd', a: 'rs', titulo: `API ${ruta.replace('/v1', '')}`, peticion, respuesta: null, comprobaciones: lista });
+  const cerrar = async (r) => {
+    r = await firmada(m, peticion, { ...r, cabeceras: { 'x-fapi-interaction-id': cabeceras['x-fapi-interaction-id'], ...(r.estado === 401 ? { 'WWW-Authenticate': `Bearer error="${r.cuerpo?.error || ''}"` } : {}) } });
+    e.respuesta = r;
     e.error = r.estado >= 400;
     registro.actualizar(e);
     return r;
   };
   ok('x-fapi-interaction-id presente', 'Anexo 4 · 4.6', !!cabeceras['x-fapi-interaction-id']);
   if (!tokenTexto) return cerrar({ estado: 401, cuerpo: '' });
-  if (!ok('Firma HTTP (RFC 9421) y Content-Digest válidas con el JWKS del firmante', 'Cap. 4.2', await verificarMensaje('GET', url, '', cabeceras, m.directorio[ERD.id].clave))) return cerrar(error(401, 'invalid_signature'));
+  if (!(await firmaPeticion(m, peticion, ok, `Bearer ${tokenTexto}`))) return cerrar(error(401, 'invalid_signature'));
   const i = introspeccion(m, tokenTexto);
   if (!ok('Token activo y grant en estado Authorised (introspección)', 'Cap. 7.1.1', i.activo)) return cerrar(error(401, 'invalid_token'));
   if (!ok('Huella del certificado mTLS = cnf x5t#S256 del token', 'Cap. 6.2', i.a.cnf === mtls)) return cerrar(error(401, 'invalid_token', 'Token no vinculado al certificado'));

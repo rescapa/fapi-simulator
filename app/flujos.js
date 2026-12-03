@@ -468,7 +468,7 @@ const pasosAlta = {
   },
   resultado: {
     titulo: 'Vuelta a Finanzia y primer uso', quien: 'AS → ERD (JARM) · ERD → AS (token) · ERD → RS (APIs)',
-    func: 'El banco materializó el grant y respondió por JARM. Finanzia validó firma, iss, aud, exp y state; canjeó el código con PKCE; validó el ID Token (acr y amr) y llamó a las APIs. En cada llamada el RS comprobó la firma HTTP, la introspección, el certificado (cnf) y que el recurso estuviera consentido.',
+    func: 'El banco materializó el grant y respondió por JARM. Finanzia validó firma, iss, aud, exp y state; canjeó el código con PKCE; validó el ID Token (acr y amr) y llamó a las APIs. En cada llamada el RS comprobó la firma HTTP, la introspección, el certificado (cnf) y que el recurso estuviera consentido; cada respuesta del banco iba firmada y Finanzia verificó su firma antes de usarla.',
     refs: ['Cap. 4.2', 'Cap. 6.2', 'Cap. 7.1.1', 'Cap. 8.4'],
     pantalla: (ctx) => {
       const saldo = ctx.datos.cuentas.reduce((s, c) => s + c.saldo, 0);

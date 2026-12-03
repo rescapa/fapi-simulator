@@ -71,8 +71,23 @@ Las opciones de gestión parten de un consentimiento autorizado hace 40 días, c
 | Real (Web Crypto) | Simulado |
 |---|---|
 | Firmas PS256 (ERD) y ES256 (AS) del request object, JARM, ID Token, access token y eventos | mTLS: no es posible desde un navegador. Se usa la huella SHA-256 real de un certificado ficticio y se compara con `cnf` |
-| PKCE S256, `Content-Digest` y firma de mensajes HTTP (RFC 9421 simplificada) | La red: en local, todos los actores viven en el navegador; con el banco en la nube, AS y RS corren en una Edge Function, pero Directorio y ERD siguen en el navegador |
+| PKCE S256, `Content-Digest` (RFC 9530) y firma de mensajes HTTP (RFC 9421) en peticiones y respuestas: ver abajo | La red: en local, todos los actores viven en el navegador; con el banco en la nube, AS y RS corren en una Edge Function, pero Directorio y ERD siguen en el navegador |
 | Validaciones del AS y del RS según los capítulos 4 a 8, 11 y el Anexo 4 | El paso del tiempo: un reloj simulado puede adelantarse para provocar caducidades |
+
+### Firma de mensajes HTTP (RFC 9421)
+
+Toda llamada de la ERD al AS (PAR, token, Grant Management) y al RS (APIs) va firmada, y toda respuesta también. Quien recibe verifica antes de procesar: el AS y el RS rechazan con `401 invalid_signature` y la ERD descarta la respuesta.
+
+| | Petición (ERD) | Respuesta (AS y RS) |
+|---|---|---|
+| `tag` | `fapi-2-request` | `fapi-2-response` |
+| Componentes cubiertos | `@method`, `@target-uri`, `authorization` (si la hay) y `content-digest` (si hay cuerpo) | `@status`, `content-digest` (si hay cuerpo), `@method;req` y `@target-uri;req`, que ligan la respuesta a su petición |
+| Parámetros | `created`, `keyid` (= `kid` de la JWK), `tag` | Igual |
+
+- **Algoritmo:** el de la clave de Firma JWS de cada participante, PS256 (ERD) o ES256 (EPD), como algoritmo JWS según RFC 9421 §3.3.7. Por eso `Signature-Input` no lleva `alg`: el verificador lo toma del `alg` de la JWK publicada en el JWKS. Una firma con `alg` se rechaza.
+- **Verificación:** se analiza `Signature-Input` como campo estructurado (RFC 8941), se elige la firma con el `tag` esperado, se exigen los componentes obligatorios, se comprueba el `Content-Digest` y que `created` esté a ±300 s.
+- **Valores de `tag`:** la versión final de FAPI 2.0 Message Signing no regula la firma HTTP; los valores se toman de sus borradores y son una convención del simulador, a la espera de que el Perfil SFA los fije.
+- **Fuera de alcance:** el descubrimiento de metadata (RFC 8414) es público y no va firmado.
 
 ## Estructura
 
