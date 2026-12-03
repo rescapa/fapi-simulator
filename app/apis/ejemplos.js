@@ -1,9 +1,26 @@
 // Ejemplos de respuesta de cada endpoint: el caso correcto y los errores del Anexo 4 del
-// Perfil FAPI 2.0 Perú (V3), con los códigos y motivos de sus tablas. Valores de Banco Andino.
+// Perfil FAPI 2.0 Perú (V3), con los códigos y motivos de sus tablas. Valores de la entidad elegida.
 import { entorno } from './catalogo.js';
-import { DATOS } from './openapi.js';
+import { ENTIDADES, kidAS } from '../../core/entidades.js';
 
-const v = entorno('andino');
+// Datos de ejemplo de cada API del RS (los mismos del simulador).
+export const DATOS = {
+  ReadAccountList: { data: [{ accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' }] },
+  ReadAccountInformation: { data: { accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' } },
+  ReadAccountBalances: { data: { accountId: 'ACC-4821', available: { amount: '8210.50', currency: 'PEN' } } },
+  ReadAccountTransactions: { data: [{ fecha: '2026-11-28', concepto: 'Pago de haberes', importe: 3500, currency: 'PEN' }] },
+  ReadOverdraftLimits: { data: { accountId: 'ACC-1093', limit: { amount: '2000.00', currency: 'PEN' } } },
+  ReadOverdraftTransactions: { data: [] },
+  ReadCreditCardList: { data: [{ creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' }] },
+  ReadCreditCardInformation: { data: { creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' } },
+  ReadCreditCardStatementBalance: { data: { creditCardAccountId: 'CC-7731', statementBalance: { amount: '2620.00', currency: 'PEN' } } },
+  ReadCreditCardCurrentBalance: { data: { creditCardAccountId: 'CC-7731', currentBalance: { amount: '2620.00', currency: 'PEN' } } },
+  ReadCreditCardLimits: { data: { creditCardAccountId: 'CC-7731', approved: { amount: '12000.00' }, available: { amount: '9380.00' }, currency: 'PEN' } },
+  ReadCreditCardTransactions: { data: [] }
+};
+
+let v = entorno('andino');
+let ent = ENTIDADES.andino;
 const GRANT = 'grt_7c3e9a1f-2b4d-4e8a-9f01-5d6c7b8a9e0f';
 const AD = [{
   type: 'urn:sfa:pe:accounts:v1', actions: ['ReadAccountList', 'ReadAccountBalances', 'ReadAccountTransactions'],
@@ -47,20 +64,20 @@ function rs(endpoint) {
   ];
 }
 
-const POR_ENDPOINT = {
+const porEndpoint = () => ({
   'dir-participante': [
-    ok(200, 'Participante', { organization_id: v.organization_id, organization_name: 'Banco Andino (ficticio)', roles: ['EPD'], status: 'Enabled', issuer: v.issuer, metadata: `${v.issuer}/.well-known/openid-configuration`, jwks_uri: v.jwks_uri }),
+    ok(200, 'Participante', { organization_id: v.organization_id, organization_name: `${ent.nombre} (${ent.ficticio})`, roles: ['EPD'], status: 'Enabled', issuer: v.issuer, metadata: `${v.issuer}/.well-known/openid-configuration`, jwks_uri: v.jwks_uri }),
     e(404, '', 'Participante no encontrado', 'El organization_id no existe en el Directorio.')
   ],
   'as-metadata': [ok(200, 'Metadata', {
     issuer: v.issuer, authorization_endpoint: `${v.issuer}/authorize`, pushed_authorization_request_endpoint: `${v.issuer}/par`, token_endpoint: `${v.issuer}/token`,
     grant_management_endpoint: `${v.issuer}/grants`, grant_management_actions_supported: ['create', 'merge', 'replace', 'query', 'revoke'], jwks_uri: v.jwks_uri,
     require_pushed_authorization_requests: true, response_types_supported: ['code'], response_modes_supported: ['jwt'], token_endpoint_auth_methods_supported: ['tls_client_auth'],
-    tls_client_certificate_bound_access_tokens: true, code_challenge_methods_supported: ['S256'], authorization_details_types_supported: ['urn:sfa:pe:accounts:v1', 'urn:sfa:pe:credit-cards:v1'],
+    tls_client_certificate_bound_access_tokens: true, code_challenge_methods_supported: ['S256'], authorization_details_types_supported: ent.tipos,
     acr_values_supported: ['urn:sfa:pe:acr:reforzada'], claims_supported: ['sub', 'acr', 'amr', 'auth_time'], subject_types_supported: ['public'],
     mtls_endpoint_aliases: { pushed_authorization_request_endpoint: `${v.mtls}/par`, token_endpoint: `${v.mtls}/token`, grant_management_endpoint: `${v.mtls}/grants` }
   })],
-  'as-jwks': [ok(200, 'JWKS', { keys: [{ kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0', alg: 'ES256', kid: 'sig-as-andino-2026-11', use: 'sig' }] })],
+  'as-jwks': [ok(200, 'JWKS', { keys: [{ kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0', alg: 'ES256', kid: kidAS(ent.clave), use: 'sig' }] })],
   'as-par': [
     ok(201, 'request_uri emitido', { request_uri: 'urn:ietf:params:oauth:request_uri:6esc_11ACC5bwc014ltc14eY22c', expires_in: 90 }),
     e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el parámetro request o un parámetro obligatorio del request object (por ejemplo sfa_user o response_type).', { detalle: 'Falta el parámetro request' }),
@@ -75,7 +92,7 @@ const POR_ENDPOINT = {
     ...FIRMA_TOKEN
   ],
   'as-authorize': [
-    ok(303, 'Autorizado (JARM con code)', '', { cabeceras: { Location: `${v.redirect_uri}?response=${JWT}` }, motivo: 'Contenido de la respuesta JARM: {"iss":"https://as.banco-andino.pe","aud":"<client_id>","exp":…,"code":"…","state":"…"}' }),
+    ok(303, 'Autorizado (JARM con code)', '', { cabeceras: { Location: `${v.redirect_uri}?response=${JWT}` }, motivo: `Contenido de la respuesta JARM: {"iss":"${v.issuer}","aud":"<client_id>","exp":…,"code":"…","state":"…"}` }),
     { ...e(303, 'access_denied', 'Rechazo del usuario', 'El usuario rechaza el consentimiento, o no se completan las firmas de la actuación conjunta en plazo (Cap. 8.8). Va dentro del JARM.'), cuerpo: '', cabeceras: { Location: `${v.redirect_uri}?response=${JWT}` } },
     { ...e(303, 'access_denied', 'Usuario distinto del esperado', 'El usuario autenticado no corresponde al documento informado en sfa_user (Cap. 5.2). Va dentro del JARM.'), cuerpo: '', cabeceras: { Location: `${v.redirect_uri}?response=${JWT}` } },
     { ...e(303, 'access_denied', 'Solicitud decaída', 'Se supera el plazo máximo de la solicitud de autorización (Cap. 8.2). Va dentro del JARM.'), cuerpo: '', cabeceras: { Location: `${v.redirect_uri}?response=${JWT}` } },
@@ -113,8 +130,12 @@ const POR_ENDPOINT = {
     ok(204, 'Ya revocado o expirado: sin cambios', '', { motivo: 'Revocar un grant ya revocado o expirado responde 204 sin cambiar su estado ni emitir evento.' }),
     ...GM_COMUNES, NO_ENCONTRADO
   ]
-};
+});
 
-export function ejemplos(endpoint) {
-  return POR_ENDPOINT[endpoint.id] || (endpoint.op === 'llamarRS' ? rs(endpoint) : []);
+const cache = {};
+export function ejemplos(endpoint, clave = 'andino') {
+  v = entorno(clave);
+  ent = ENTIDADES[clave];
+  cache[clave] ||= porEndpoint();
+  return cache[clave][endpoint.id] || (endpoint.op === 'llamarRS' ? rs(endpoint) : []);
 }

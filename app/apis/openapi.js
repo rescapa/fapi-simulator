@@ -2,7 +2,8 @@
 // Se generan desde el catálogo y siguen el Perfil de Seguridad FAPI 2.0 Perú (V3).
 import { ENTIDADES } from '../../core/entidades.js';
 import { RUTAS, ACTIONS, TYPES, CUENTAS, FINALIDADES } from '../../core/catalogo.js';
-import { entorno } from './catalogo.js';
+import { entorno, ENDPOINTS } from './catalogo.js';
+import { DATOS, ejemplos } from './ejemplos.js';
 
 // ---------- YAML ----------
 const PLANA = /^[A-Za-z_][\w .()/-]*$/;
@@ -215,20 +216,6 @@ function especificacionAS(e, v) {
 }
 
 // ---------- Resource Server ----------
-export const DATOS = {
-  ReadAccountList: { data: [{ accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' }] },
-  ReadAccountInformation: { data: { accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' } },
-  ReadAccountBalances: { data: { accountId: 'ACC-4821', available: { amount: '8210.50', currency: 'PEN' } } },
-  ReadAccountTransactions: { data: [{ fecha: '2026-11-28', concepto: 'Pago de haberes', importe: 3500, currency: 'PEN' }] },
-  ReadOverdraftLimits: { data: { accountId: 'ACC-1093', limit: { amount: '2000.00', currency: 'PEN' } } },
-  ReadOverdraftTransactions: { data: [] },
-  ReadCreditCardList: { data: [{ creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' }] },
-  ReadCreditCardInformation: { data: { creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' } },
-  ReadCreditCardStatementBalance: { data: { creditCardAccountId: 'CC-7731', statementBalance: { amount: '2620.00', currency: 'PEN' } } },
-  ReadCreditCardCurrentBalance: { data: { creditCardAccountId: 'CC-7731', currentBalance: { amount: '2620.00', currency: 'PEN' } } },
-  ReadCreditCardLimits: { data: { creditCardAccountId: 'CC-7731', approved: { amount: '12000.00' }, available: { amount: '9380.00' }, currency: 'PEN' } },
-  ReadCreditCardTransactions: { data: [] }
-};
 
 function especificacionRS(e, v) {
   const paths = {};
@@ -297,9 +284,40 @@ export const APIS = [
   { id: 'directorio', nombre: 'Directorio', archivo: () => 'directorio.yaml', generar: especificacionDirectorio }
 ];
 
+// ---------- Ejemplos del Anexo 4 en cada operación (los mismos que la colección de Postman) ----------
+const apiDe = (e) => (e.carpeta.startsWith('RS') ? 'rs' : e.carpeta === 'Directorio' ? 'directorio' : 'as');
+const rutaDe = (e, v) => (e.id === 'as-jwks' ? new URL(v.jwks_uri).pathname : e.url.split('?')[0].replace(/^\{\{\w+\}\}/, '').replace(/\{\{(\w+)\}\}/g, '{$1}'));
+const slug = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase();
+
+function añadirEjemplos(spec, api, entidad) {
+  const v = entorno(entidad);
+  for (const e of ENDPOINTS.filter((x) => apiDe(x) === api)) {
+    const op = spec.paths[rutaDe(e, v)]?.[e.metodo.toLowerCase()];
+    if (!op) continue;
+    const sinCuerpo = {};
+    const nuevos = new Set();
+    for (const x of ejemplos(e, entidad)) {
+      const r = (op.responses[x.codigo] ||= { description: x.nombre.replace(/^\d+\s*·?\s*/, '') });
+      if (x.cuerpo === '' || x.cuerpo === undefined) { (sinCuerpo[x.codigo] ||= []).push(x); continue; }
+      const tipo = x.html ? 'text/html' : 'application/json';
+      r.content ||= {};
+      const c = (r.content[tipo] ||= {});
+      // Los ejemplos genéricos ({ error }) se sustituyen por los del Anexo 4.
+      if (!nuevos.has(c)) { c.examples = {}; nuevos.add(c); }
+      c.examples[slug(x.nombre)] = { summary: x.nombre, ...(x.motivo ? { description: x.motivo } : {}), value: x.cuerpo };
+    }
+    for (const [codigo, lista] of Object.entries(sinCuerpo)) {
+      const r = op.responses[codigo];
+      const detalle = lista.map((x) => `- **${x.nombre}**${x.motivo ? `: ${x.motivo}` : ''}`).join('\n');
+      r.description = `${r.description}\n\n${detalle}`;
+    }
+  }
+  return spec;
+}
+
 export function especificacion(id, claveEntidad) {
   const api = APIS.find((a) => a.id === id);
   const e = ENTIDADES[claveEntidad];
-  const objeto = api.generar(e, entorno(claveEntidad));
+  const objeto = añadirEjemplos(api.generar(e, entorno(claveEntidad)), id, claveEntidad);
   return { objeto, yaml: `${aYAML(objeto)}\n`, archivo: api.archivo(claveEntidad) };
 }
