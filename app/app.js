@@ -367,7 +367,7 @@ const segOrigen = (n) => `<div class="seg" role="radiogroup" aria-label="Consent
 
 // Demo: en la portada solo se ofrece «Dar un consentimiento»; los demás grupos se muestran pendientes y
 // deshabilitados (siguen disponibles desde la barra y por enlace). Para revertir, deja la lista vacía.
-const GRUPOS_PENDIENTES = ['erd', 'epd'];
+const GRUPOS_PENDIENTES = [];
 const grupoPendiente = (grupo) => GRUPOS_PENDIENTES.includes(grupo);
 const TAG_PENDIENTE = '<span class="tag-pendiente">Pendiente</span>';
 
