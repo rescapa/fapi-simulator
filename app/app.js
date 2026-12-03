@@ -95,6 +95,7 @@ function bloqueJWT(j) {
   return `<div class="tec"><h3>${escapar(j.etiqueta)} ${sello}</h3>
     <pre class="compacto">${escapar(corto(j.token, 120))}</pre>
     ${partes ? `<h4>Cabecera</h4><pre>${json(partes.cabecera)}</pre><h4>Contenido</h4><pre>${json(partes.contenido)}</pre>` : ''}
+    ${/^Access token/.test(j.etiqueta) ? `<div class="aviso" role="note">${icono('info')}<p>Formato elegido por el simulador (JWT, RFC 9068). La norma no fija el formato del access token: solo exige que quede ligado al certificado Cliente mTLS mediante el claim cnf (Cap. 6). El RS lo valida por introspección (Cap. 7.1.1).</p></div>` : ''}
   </div>`;
 }
 

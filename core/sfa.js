@@ -704,7 +704,8 @@ export function introspeccion(m, tokenTexto) {
   const estado = g ? estadoGrant(g) : null;
   const activo = !!a && a.activo && reloj.ahora() < a.exp && estado === 'Authorised';
   const cuerpo = activo
-    ? { active: true, client_id: ERD.clientId, scope: a.scope, grant_id: a.grantId, exp: Math.floor(a.exp / 1000), cnf: { 'x5t#S256': a.cnf }, ...(a.soloGrant ? {} : { authorization_details: g.ad }) }
+    // active ya refleja el estado del grant (false si no está en Authorised); el RS no necesita el grant_id.
+    ? { active: true, client_id: ERD.clientId, scope: a.scope, exp: Math.floor(a.exp / 1000), cnf: { 'x5t#S256': a.cnf }, ...(a.soloGrant ? {} : { authorization_details: g.ad }) }
     : { active: false };
   http('rs', 'as', 'Introspección del access token', { metodo: 'POST', url: `${epd(m).mtls}/introspect`, cuerpo: 'token=eyJ…', mtls: 'certificado del RS' },
     { estado: 200, cuerpo },
