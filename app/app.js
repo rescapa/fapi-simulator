@@ -35,7 +35,7 @@ function pintarCarriles(nombre = 'Banco Andino') {
 const ESTADOS_HTTP = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 303: 'See Other', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found' };
 
 const $ = (s) => document.querySelector(s);
-const estado = { flujo: FLUJOS[0], escenario: 'normal', sim: null, sel: null, pestana: 'mensaje', ocupado: false };
+const estado = { flujo: FLUJOS[0], escenario: 'normal', sim: null, sel: null, pestana: 'mensaje', ocupado: false, abiertos: new Set() };
 
 // ---------- Preferencias ----------
 const CLAVE = 'fapi-simulador';
@@ -230,7 +230,7 @@ function renderEstado() {
     <ul class="relojes">${relojes.join('') || '<li><span class="t">Aún no hay plazos en marcha</span></li>'}</ul>
     ${desfase ? `<p class="dim">${icono('reloj')} Reloj simulado adelantado ${duracion(desfase)}.</p>` : ''}
     ${g ? `<h3 class="subtitulo">Historial del grant</h3><ul class="historial">${g.historial.map((h) => `<li><span>${cuando(h.hora)}</span>${escapar(h.evento)}</li>`).join('')}</ul>
-      <details class="metodo"><summary>authorization_details vigentes</summary><div class="metodo-cuerpo"><pre class="claro">${json(g.ad)}</pre></div></details>` : ''}`;
+      <details class="metodo" data-abierto="ad"${estado.abiertos.has('ad') ? ' open' : ''}><summary>authorization_details vigentes</summary><div class="metodo-cuerpo"><pre class="claro">${json(g.ad)}</pre></div></details>` : ''}`;
 }
 
 function renderInspector() {
@@ -581,6 +581,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowRight' && !$('#siguiente').disabled) $('#siguiente').click();
   if (e.key === 'ArrowLeft' && !$('#atras').disabled) $('#atras').click();
 });
+
+// El panel «Estado y relojes» se repinta cada segundo: los desplegables recuerdan si estaban abiertos.
+$('#inspector').addEventListener('toggle', (ev) => {
+  const id = ev.target.dataset?.abierto;
+  if (id) ev.target.open ? estado.abiertos.add(id) : estado.abiertos.delete(id);
+}, true);
 
 setInterval(() => {
   actualizarCuentas();
