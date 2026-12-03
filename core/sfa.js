@@ -606,11 +606,13 @@ async function materializar(m, s) {
 }
 
 // ---------- AS · POST /token (Cap. 8.4 y 8.6) ----------
+// El access token no lleva grant_id (la norma solo lo devuelve en la respuesta del endpoint token): la
+// asociación token → grant la guarda el AS y el RS la obtiene por introspección (Cap. 7.1.1).
 async function emitirAccess(m, { sub, clientId, scope, grantId, cnf, soloGrant }) {
   const ahora = reloj.segundos();
   const jti = uuid();
   const token = await firmarJWT({ typ: 'at+jwt' }, {
-    iss: epd(m).issuer, sub, aud: epd(m).api, client_id: clientId, iat: ahora, exp: ahora + VIDA_ACCESS, jti, scope, grant_id: grantId, cnf: { 'x5t#S256': cnf }
+    iss: epd(m).issuer, sub, aud: epd(m).api, client_id: clientId, iat: ahora, exp: ahora + VIDA_ACCESS, jti, scope, cnf: { 'x5t#S256': cnf }
   }, claveAS(m));
   for (const a of m.as.access.values()) if (a.grantId === grantId && !a.soloGrant && !soloGrant) a.activo = false;
   const reg = { jti, token, grantId, sub, exp: (ahora + VIDA_ACCESS) * 1000, cnf, scope, activo: true, soloGrant };
