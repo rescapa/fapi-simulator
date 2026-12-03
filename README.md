@@ -2,7 +2,7 @@
 
 **Publicado en https://rescapa.github.io/fapi-simulator/**
 
-Simulador visual de los flujos del Perfil de Seguridad FAPI 2.0 del Sistema de Finanzas Abiertas del Perú: **PAR, RAR y Grant Management**. La usuaria elige entre tres entidades ficticias (un banco, una caja y una financiera), cada una con su propio AS y sus datos. El simulador muestra a la vez la parte funcional (un móvil con la app de Finanzia, la ERD, y la de la entidad) y la técnica (diagrama de secuencia, peticiones HTTP, JWT decodificados, comprobaciones con su capítulo y relojes).
+Simulador visual de los flujos del Perfil de Seguridad FAPI 2.0 del Sistema de Finanzas Abiertas del Perú: **PAR, RAR y Grant Management**. La usuaria elige entre tres entidades ficticias (un banco, una caja y una financiera), cada una con su propio AS y sus datos. El simulador muestra a la vez la parte funcional (un móvil con la app de Finanzia, la ERD, y la de la entidad) y la técnica (diagrama de secuencia, peticiones HTTP, JWT decodificados, comprobaciones con su capítulo y relojes). La **consola de APIs** permite además invocar cada endpoint como en Postman, ver sus especificaciones OpenAPI y descargar la colección y los YAML (ver [Consola de APIs](#consola-de-apis)).
 
 Normativa de referencia: `20261124 - Entregable 1 (V3) - Perfil de Seguridad FAPI 2.0.md` (carpeta superior). Estilos: `guia-estilos-MBC.md`.
 
@@ -10,7 +10,8 @@ Normativa de referencia: `20261124 - Entregable 1 (V3) - Perfil de Seguridad FAP
 
 - **En local:** desde esta carpeta, `python servidor.py` (igual que `python -m http.server 8765`, pero sin caché) y abrir `http://localhost:8765/`. Los módulos ES no funcionan abriendo el archivo con doble clic.
 - **En GitHub Pages:** el repositorio `rescapa/fapi-simulator` publica la rama `main` desde la raíz (sin compilación; `.nojekyll` evita el procesado de Jekyll). Cada `git push` a `main` actualiza la web en uno o dos minutos. El dominio `rescapa.github.io` debe estar en los *Hostnames* del widget de Turnstile.
-- Se entra por una **portada** con tres columnas según quién actúa (dar un consentimiento, gestionar desde Finanzia, gestionar desde la banca) y, plegado debajo, «Probar errores». Cada opción es independiente y se abre en el simulador.
+- Se entra por una **portada** con tres columnas según quién actúa (dar un consentimiento, gestionar desde Finanzia, gestionar desde la banca), la sección «Para desarrolladores» y, plegado debajo, «Probar errores». Cada opción es independiente y se abre en el simulador.
+- El botón **«APIs»** de la cabecera abre la [consola de APIs](#consola-de-apis) (`apis.html`) desde cualquier pantalla.
 - La barra del simulador es una sola fila: Inicio, opción actual, progreso de pasos y Anterior / Siguiente / Reiniciar. «Ajustes» reúne el escenario de error, «Partir de» (Ejemplo o Los míos), «Vaciar» y dónde se ejecutan las entidades. Si hay un escenario de error activo, la barra lo indica.
 - Enlace directo a una opción y escenario: `#alta/uri-caducado`, `#revocar-erd/normal`, etc. `#inicio` (o sin `#`) abre la portada.
 - Teclado: flecha derecha avanza y flecha izquierda retrocede. «Modo presentación» oculta el panel técnico y amplía el móvil.
@@ -92,23 +93,76 @@ Toda llamada de la ERD al AS (PAR, token, Grant Management) y al RS (APIs) va fi
 
 ## Consola de APIs
 
-`apis.html` (botón «APIs» de la cabecera y sección «Para desarrolladores» de la portada) reúne los 23 endpoints del AS, del RS y del Directorio de la entidad elegida:
+**Publicada en https://rescapa.github.io/fapi-simulator/apis.html** (en local, `http://localhost:8765/apis.html`).
 
-- **Colección:** al estilo de Postman, con variables (`{{access_token}}`, `{{grant_id}}`…) que se rellenan con las respuestas. Las peticiones van contra el mismo AS y RS del simulador (en local o en la nube): la consola firma el request object (JAR) y cada petición (RFC 9421) con la clave de Finanzia, simula el mTLS con la huella del certificado, verifica la firma de las respuestas y muestra las comprobaciones de la norma. La autorización se completa en una ventana con la autenticación y el consentimiento de la usuaria. «Firma y mTLS» permite quitar la firma o cambiar de certificado para ver los rechazos.
-- **Especificaciones:** OpenAPI 3.1 del AS, del RS y del Directorio, generadas desde el catálogo (`app/apis/openapi.js`) con los mismos ejemplos de respuesta que la colección de Postman (`app/apis/ejemplos.js`: correcta y cada error del Anexo 4), con el YAML y Swagger UI (desde CDN) como en editor.swagger.io. «Try it out» está desactivado: las llamadas se hacen desde la colección.
-- **Descargas:** colección y entorno de Postman **de referencia** (documentan cabeceras y cuerpos, con ejemplos guardados de la respuesta correcta y de cada error del Anexo 4 por endpoint; no se ejecutan tal cual porque las entidades son ficticias y Postman no simula el mTLS ni firma con PS256/ES256 sin scripts) y los YAML de cada API.
+La consola reúne los 23 endpoints del Directorio, del AS y del RS de la entidad elegida, para quien integra una ERD o una EPD. Se entra desde el botón «APIs» de la cabecera (en todas las pantallas), desde el enlace «Explora y prueba las APIs» de la portada o desde su sección «Para desarrolladores». Tiene dos pestañas: **Colección** y **Especificaciones**.
+
+### Colección
+
+Funciona como Postman, pero las peticiones van contra el mismo AS y RS del simulador, en local o con las entidades en la nube (el mismo modo que el resto del simulador). La consola actúa como Finanzia (ERD):
+
+- **Firma lo que el perfil exige:** el request object del PAR (JAR, con la clave de Firma JWS de Finanzia) y cada petición (firma HTTP RFC 9421, `tag="fapi-2-request"`). El mTLS se simula con la huella del certificado, como en el resto del simulador.
+- **Verifica las respuestas:** comprueba la firma de cada respuesta del AS y del RS (`tag="fapi-2-response"`) y muestra las comprobaciones de la norma que hizo el AS o el RS, con su capítulo.
+- **Rellena las variables:** `{{request_uri}}`, `{{code}}`, `{{code_verifier}}`, `{{access_token}}`, `{{refresh_token}}`, `{{grant_id}}`, `{{accountId}}` y `{{creditCardAccountId}}` se toman de las respuestas y se sustituyen al enviar. Las de la entidad (`{{issuer}}`, `{{mtls}}`, `{{api}}`…) cambian con el selector «Entidad».
+
+Cómo se usa:
+
+1. Elige la petición en el árbol (en móvil, en el selector «Petición») y pulsa **Enviar** (o Ctrl + Intro). La URL, la cabecera `Authorization` y el cuerpo se pueden editar.
+2. Para un recorrido completo, sigue el orden que sugiere la consola: **Solicitud PAR → Autorización → Canje del código → APIs o Grant Management**. Cada respuesta deja en las variables lo que necesita la siguiente.
+3. **Autorización:** se abre una ventana con la pantalla de la entidad. Primero la autenticación reforzada (con el DNI de `sfa_user`; otro DNI, por ejemplo 41234567, provoca el rechazo `access_denied`) y después el consentimiento, con los productos que se comparten. La consola recoge el `code` de la respuesta JARM.
+4. **Revocación:** `DELETE /grants/{grant_id}` exige un token de revocación. Envía un PAR con `"scope": "openid grant_management_revoke"` y el `grant_id`, sin `authorization_details`, `grant_management_action` ni `offline_access`; confirma en la ventana; canjea el código y lanza la revocación. Con un token normal, el AS responde `403 insufficient_scope`.
+5. **Probar rechazos:** en «Request object» se puede cambiar cualquier claim (quitar `openid`, poner un `validTo` excesivo…). En «Firma y mTLS» se puede quitar la firma HTTP (`401 invalid_signature`) o usar otro certificado habilitado de Finanzia que no está ligado a los tokens (`401 invalid_token`).
+6. «Nueva sesión» empieza de cero con la misma entidad; cambiar de entidad también.
+
+| Carpeta | Endpoints | Requisitos |
+|---|---|---|
+| Directorio | `GET /participantes/{organization_id}` | mTLS |
+| AS · Descubrimiento | `GET /.well-known/openid-configuration`, `GET /jwks.json` | Públicos |
+| AS · Autorización | `POST /par`, `GET /authorize` (navegador), `POST /token` (canje del código y renovación) | mTLS y firma HTTP (salvo `/authorize`) |
+| AS · Grant Management | `GET /grants`, `GET /grants/{grant_id}`, `GET /grants/{grant_id}/history`, `DELETE /grants/{grant_id}` | mTLS, firma HTTP y access token |
+| RS · Cuentas | Las 6 rutas de `urn:sfa:pe:accounts:v1` (Anexo 1 · 4.1) | mTLS, firma HTTP y access token |
+| RS · Tarjetas de crédito | Las 6 rutas de `urn:sfa:pe:credit-cards:v1` (Anexo 1 · 4.2) | mTLS, firma HTTP y access token |
+
+### Especificaciones
+
+OpenAPI 3.1 del Authorization Server, del Resource Server y del Directorio, para la entidad elegida, con el YAML a la izquierda (con resaltado de sintaxis) y la documentación interactiva de Swagger UI a la derecha, como en editor.swagger.io. Las especificaciones se generan desde el mismo catálogo que la colección y siguen la norma V3: seguridad mTLS y Bearer, cabeceras de firma HTTP, esquemas (request object, `sfa_user`, `authorization_details`, grants y eventos), ejemplos de petición (el contenido del request object del PAR en alta, ampliación, reemplazo y revocación; los formularios del token para el canje y la renovación; y valores de ejemplo en cabeceras, rutas y paginación) y, en cada operación, un ejemplo de la respuesta correcta y de cada error del Anexo 4 con su motivo. Financiera Inti no emite tarjetas: su RS solo documenta las rutas de cuentas.
+
+«Try it out» está desactivado, porque desde Swagger UI no se puede firmar ni simular el mTLS: las llamadas se hacen desde la Colección.
+
+### Descargas
+
+| Archivo | Contenido |
+|---|---|
+| `sfa-fapi2.postman_collection.json` | Colección de Postman v2.1 **de referencia**: las 23 peticiones por carpetas, con sus cabeceras, cuerpos y descripción, y 182 ejemplos guardados (la respuesta correcta y cada error del Anexo 4 de cada endpoint) |
+| `sfa-<entidad>.postman_environment.json` | Entorno de Postman con las URL de la entidad elegida y las variables |
+| `as-<entidad>.yaml`, `rs-<entidad>.yaml`, `directorio.yaml` | Especificaciones OpenAPI 3.1 («Descargar YAML» baja la que se está viendo; «Todos los YAML», las tres) |
+
+La colección de Postman documenta, pero no se ejecuta tal cual: las entidades y sus URL son ficticias, el mTLS exige el certificado del participante y Postman no firma con PS256 o ES256 (firma HTTP y request object) sin un script propio. Su descripción explica qué haría falta para usarla contra una implementación real.
+
+### Límites
+
+- Swagger UI se carga desde un CDN (jsDelivr): sin conexión a internet, la pestaña Especificaciones muestra solo el YAML.
+- La consola no simula la actuación conjunta (2 de 3 apoderados): eso queda en el simulador.
+- Con las entidades en la nube, la consola necesita la misma conexión (sesión anónima y captcha) que el simulador.
 
 ## Estructura
 
 ```
 index.html            simulador (armazón B: diagrama vivo)
+apis.html             consola de APIs (colección, especificaciones y descargas)
 firma.html            móvil real del segundo apoderado (actuación conjunta con las entidades en la nube)
 config.js             configuración pública de Supabase y Turnstile (null = solo local)
 supabase/             Edge Function «banco», esquema SQL y script de despliegue
 assets/               tokens, capa común e iconos MBC (provisionales)
 core/                 dominio: Directorio, AS, RS, cliente ERD, cripto, catálogos del Anexo 1
-app/                  interfaz: flujos y pantallas, motor de pasos, estilos; app/apis/: consola de APIs
-apis.html             consola de APIs (colección, especificaciones y descargas)
+app/                  interfaz: flujos y pantallas, motor de pasos, estilos
+app/apis/             consola de APIs:
+  catalogo.js           los 23 endpoints, variables de cada entidad y request object por defecto
+  consola.js            pantalla, ejecución contra el simulador (firma, mTLS simulado, verificación) y ventana de autorización
+  openapi.js            especificaciones OpenAPI 3.1 (AS, RS, Directorio) y serializador YAML
+  ejemplos.js           respuesta correcta y errores del Anexo 4 de cada endpoint (para OpenAPI y Postman)
+  postman.js            colección y entorno de Postman de referencia
+  apis.css              estilos de la consola
 prototipos/           galerías de prototipos (solo en local, fuera del repositorio y de GitHub Pages)
 docs/                 propuesta de prototipos
 ```

@@ -2,7 +2,7 @@
 // Se generan desde el catálogo y siguen el Perfil de Seguridad FAPI 2.0 Perú (V3).
 import { ENTIDADES } from '../../core/entidades.js';
 import { RUTAS, ACTIONS, TYPES, CUENTAS, FINALIDADES } from '../../core/catalogo.js';
-import { entorno, ENDPOINTS } from './catalogo.js';
+import { entorno, ENDPOINTS, requestObjectAlta } from './catalogo.js';
 import { DATOS, ejemplos } from './ejemplos.js';
 
 // ---------- YAML ----------
@@ -57,9 +57,9 @@ const COMPONENTES_COMUNES = {
     bearer: { type: 'http', scheme: 'bearer', description: 'Access token ligado al certificado mediante cnf.x5t#S256 (Cap. 6). El RS lo valida por introspección (Cap. 7.1.1).' }
   },
   parameters: {
-    InteractionId: { name: 'x-fapi-interaction-id', in: 'header', required: true, schema: { type: 'string', format: 'uuid' }, description: 'Identificador de trazabilidad de extremo a extremo (Cap. 4.2).' },
+    InteractionId: { name: 'x-fapi-interaction-id', in: 'header', required: true, schema: { type: 'string', format: 'uuid' }, description: 'Identificador de trazabilidad de extremo a extremo (Cap. 4.2).', example: '93bac548-d2de-4546-b106-880a5018460d' },
     SignatureInput: { name: 'Signature-Input', in: 'header', required: true, schema: { type: 'string' }, description: 'Firma HTTP (RFC 9421) con tag="fapi-2-request". Cubre @method, @target-uri, authorization (si la hay) y content-digest (si hay cuerpo). Incluye created y keyid (kid del JWKS del participante).', example: 'sig1=("@method" "@target-uri" "authorization");created=1796300000;keyid="sig-erd-2026-09";tag="fapi-2-request"' },
-    Signature: { name: 'Signature', in: 'header', required: true, schema: { type: 'string' }, description: 'Valor de la firma HTTP (PS256 o ES256 como algoritmo JWS, RFC 9421 §3.3.7).' },
+    Signature: { name: 'Signature', in: 'header', required: true, schema: { type: 'string' }, description: 'Valor de la firma HTTP (PS256 o ES256 como algoritmo JWS, RFC 9421 §3.3.7).', example: 'sig1=:K2qGT5srn2OGbOIDzQ6kYT+ruaycnDAAUpKv+ePFfD0RAxn/1BUeZx/Kdrq32DrfakQ6bPsvB9aqZqognNT6be4olHROIkeV879RrsrObury8L9SCEibeoHyqU/yCjphSmEdd7WD+zrchK57quskKwRefy2iEC5S2uAH0EPyOZKWlvbKmKu5q4CaB8X/I5/+HLZLGvDiezqi6/7p2Gngf5hwZ0lSdy39vyNMaaAT0tKo6nuVw0S1MVg1Q7MpWYZs0soHjttq0uLIA3DIbQfLiIvK6/l0BdWTU7+2uQj7lBkQAsFZHoA96ZZgFquQrXRlmYOh+Hx5D9fJkXcXe5tmAg==:' },
     ContentDigest: { name: 'Content-Digest', in: 'header', required: true, schema: { type: 'string' }, description: 'Resumen SHA-256 del cuerpo (RFC 9530).', example: 'sha-256=:X48E9qOokqqrvdts8nOJRJN3OWDUoyWxBf7kbu9DBPE=:' }
   },
   headers: {
@@ -73,6 +73,58 @@ const COMPONENTES_COMUNES = {
     Error: { type: 'object', required: ['error'], properties: { error: { type: 'string' }, error_description: { type: 'string' } } }
   }
 };
+
+// ---------- Ejemplos de petición ----------
+const GRANT_EJ = 'grt_7c3e9a1f-2b4d-4e8a-9f01-5d6c7b8a9e0f';
+const JAR_EJ = 'eyJhbGciOiJQUzI1NiIsInR5cCI6Im9hdXRoLWF1dGh6LXJlcStqd3QiLCJraWQiOiJzaWctZXJkLTIwMjYtMDkifQ.eyJpc3MiOi…';
+
+// Request objects de ejemplo (alta, ampliación, reemplazo y revocación), antes de firmarse (JAR).
+function requestObjects(v) {
+  const base = {
+    iss: v.client_id, aud: v.issuer, iat: 1796300000, nbf: 1796300000, exp: 1796300300, jti: '5e2f1a7c-3b9d-4c6e-8a10-2f4b6d8e0c1a', client_id: v.client_id,
+    response_type: 'code', response_mode: 'jwt', redirect_uri: v.redirect_uri,
+    code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', code_challenge_method: 'S256', state: 'k9Jt2fQx1rB'
+  };
+  const alta = requestObjectAlta();
+  const ad = alta.authorization_details[0];
+  return {
+    alta: { summary: 'Alta del consentimiento (create)', value: { ...base, ...alta } },
+    ampliar: {
+      summary: 'Ampliación del grant (merge)',
+      value: { ...base, scope: alta.scope, grant_management_action: 'merge', grant_id: GRANT_EJ, sfa_user: alta.sfa_user, authorization_details: [{ ...ad, actions: [...ad.actions, 'ReadOverdraftLimits'] }] }
+    },
+    reemplazar: {
+      summary: 'Reemplazo del alcance (replace)',
+      value: { ...base, scope: alta.scope, grant_management_action: 'replace', grant_id: GRANT_EJ, sfa_user: alta.sfa_user, authorization_details: [{ ...ad, actions: ['ReadAccountList', 'ReadAccountBalances'] }] }
+    },
+    revocar: {
+      summary: 'Revocación (grant_management_revoke)',
+      value: { ...base, scope: 'openid grant_management_revoke', grant_id: GRANT_EJ, sfa_user: alta.sfa_user }
+    }
+  };
+}
+
+// Ejemplos del formulario del PAR: el request object va firmado; su contenido se muestra en la descripción.
+const ejemplosPAR = (v) => Object.fromEntries(Object.entries(requestObjects(v)).map(([k, x]) => [k, {
+  summary: x.summary,
+  description: `Contenido del request object, que el cliente firma (JAR, typ oauth-authz-req+jwt) con su clave de Firma JWS:\n\n\`\`\`json\n${JSON.stringify(x.value, null, 2)}\n\`\`\``,
+  value: { client_id: v.client_id, request: JAR_EJ }
+}]));
+
+const bloqueJSON = (o) => `\`\`\`json\n${JSON.stringify(o, null, 2)}\n\`\`\``;
+const descripcionPAR = (v) => [
+  'Formulario con client_id y request (el request object firmado). Ejemplos del contenido del request object antes de firmarlo:',
+  ...Object.values(requestObjects(v)).map((x) => `**${x.summary}**\n\n${bloqueJSON(x.value)}`)
+].join('\n\n');
+const descripcionToken = (v) => [
+  'Formulario según el tipo de solicitud. Ejemplos:',
+  ...Object.values(ejemplosToken(v)).map((x) => `**${x.summary}**\n\n\`\`\`\n${Object.entries(x.value).map(([k, val]) => `${k}=${encodeURIComponent(val)}`).join('&')}\n\`\`\``)
+].join('\n\n');
+
+const ejemplosToken = (v) => ({
+  canje: { summary: 'Canje del código (authorization_code + PKCE)', value: { grant_type: 'authorization_code', code: 'SplxlOBeZQQYbYS6WxSbIA', redirect_uri: v.redirect_uri, code_verifier: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk', client_id: v.client_id } },
+  renovacion: { summary: 'Renovación (refresh_token)', value: { grant_type: 'refresh_token', refresh_token: '8xLOxBtZp8', client_id: v.client_id } }
+});
 
 // ---------- Authorization Server ----------
 function especificacionAS(e, v) {
@@ -115,7 +167,7 @@ function especificacionAS(e, v) {
         post: {
           tags: ['Autorización'], summary: 'Solicitud PAR', description: 'Request object firmado (JAR) con authorization_details y sfa_user. El AS no acepta parámetros de autorización fuera del request_uri (Cap. 5).',
           security: [{ mtls: [] }], parameters: [...PARAM_FIRMA, ref('#/components/parameters/ContentDigest')],
-          requestBody: { required: true, content: { 'application/x-www-form-urlencoded': { schema: ref('#/components/schemas/PARRequest') } } },
+          requestBody: { required: true, description: descripcionPAR(v), content: { 'application/x-www-form-urlencoded': { schema: ref('#/components/schemas/PARRequest'), examples: ejemplosPAR(v) } } },
           responses: {
             201: { description: 'request_uri de un solo uso; caduca a los 90 s', headers: FIRMA_RESP, content: { 'application/json': { schema: ref('#/components/schemas/PARResponse') } } },
             400: err('Solicitud rechazada sin emitir request_uri (Anexo 4 · 4.2)', ['invalid_request', 'invalid_request_object', 'invalid_scope', 'invalid_authorization_details', 'invalid_grant_id', 'unauthorized_client']),
@@ -127,7 +179,7 @@ function especificacionAS(e, v) {
         servers: [{ url: v.issuer }],
         get: {
           tags: ['Autorización'], summary: 'Autorización (navegador de la usuaria)', description: 'Solo client_id y request_uri. Autenticación reforzada, comprobación de sfa_user y consentimiento; la respuesta vuelve por JARM (response_mode=jwt).',
-          security: [], parameters: [{ name: 'client_id', in: 'query', required: true, schema: { type: 'string' } }, { name: 'request_uri', in: 'query', required: true, schema: { type: 'string' } }],
+          security: [], parameters: [{ name: 'client_id', in: 'query', required: true, schema: { type: 'string' }, example: v.client_id }, { name: 'request_uri', in: 'query', required: true, schema: { type: 'string' }, example: 'urn:ietf:params:oauth:request_uri:6esc_11ACC5bwc014ltc14eY22c' }],
           responses: {
             303: { description: 'Redirección al redirect_uri con response=<JARM firmado> (code y state, o error como access_denied).', headers: { Location: { schema: { type: 'string', format: 'uri' } } } },
             400: { description: 'invalid_request_uri: caducado, ya usado o de otro cliente. El AS muestra su página de error y no redirige (Anexo 4 · 4.3).' }
@@ -137,7 +189,7 @@ function especificacionAS(e, v) {
       '/token': {
         post: {
           tags: ['Autorización'], summary: 'Token: canje del código o renovación', security: [{ mtls: [] }], parameters: [...PARAM_FIRMA, ref('#/components/parameters/ContentDigest')],
-          requestBody: { required: true, content: { 'application/x-www-form-urlencoded': { schema: { oneOf: [ref('#/components/schemas/TokenCode'), ref('#/components/schemas/TokenRefresh')] } } } },
+          requestBody: { required: true, description: descripcionToken(v), content: { 'application/x-www-form-urlencoded': { schema: { oneOf: [ref('#/components/schemas/TokenCode'), ref('#/components/schemas/TokenRefresh')] }, examples: ejemplosToken(v) } } },
           responses: {
             200: { description: 'Tokens. El ID Token solo se emite en el canje del código (Cap. 4.2).', headers: FIRMA_RESP, content: { 'application/json': { schema: ref('#/components/schemas/TokenResponse') } } },
             400: err('Anexo 4 · 4.4', ['invalid_request', 'invalid_grant', 'unsupported_grant_type']),
@@ -182,15 +234,15 @@ function especificacionAS(e, v) {
       parameters: {
         ...COMPONENTES_COMUNES.parameters,
         GrantId: { name: 'grant_id', in: 'path', required: true, schema: { type: 'string' }, example: 'grt_7c3e9a1f-2b4d-4e8a-9f01-5d6c7b8a9e0f' },
-        Page: { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
-        PageSize: { name: 'page-size', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
-        Status: { name: 'status', in: 'query', schema: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] } }
+        Page: { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, example: 1 },
+        PageSize: { name: 'page-size', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 }, example: 25 },
+        Status: { name: 'status', in: 'query', schema: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] }, example: 'Authorised' }
       },
       schemas: {
         ...COMPONENTES_COMUNES.schemas,
-        PARRequest: { type: 'object', required: ['client_id', 'request'], properties: { client_id: { type: 'string' }, request: { type: 'string', description: 'Request object firmado (JWT, typ oauth-authz-req+jwt, PS256 o ES256). Ver RequestObject.' } } },
+        PARRequest: { type: 'object', required: ['client_id', 'request'], properties: { client_id: { type: 'string', example: v.client_id }, request: { type: 'string', description: 'Request object firmado (JWT, typ oauth-authz-req+jwt, PS256 o ES256). Ver RequestObject y los ejemplos de la descripción.', example: JAR_EJ } } },
         RequestObject: {
-          type: 'object', required: ['iss', 'aud', 'iat', 'nbf', 'exp', 'jti', 'client_id', 'response_type', 'response_mode', 'redirect_uri', 'scope', 'code_challenge', 'code_challenge_method', 'state', 'sfa_user'],
+          type: 'object', examples: [requestObjects(v).alta.value], required: ['iss', 'aud', 'iat', 'nbf', 'exp', 'jti', 'client_id', 'response_type', 'response_mode', 'redirect_uri', 'scope', 'code_challenge', 'code_challenge_method', 'state', 'sfa_user'],
           properties: {
             iss: { type: 'string' }, aud: { type: 'string', description: 'issuer del AS' }, iat: { type: 'integer' }, nbf: { type: 'integer' }, exp: { type: 'integer', description: 'exp − nbf ≤ 60 min' }, jti: { type: 'string' },
             client_id: { type: 'string' }, response_type: { const: 'code' }, response_mode: { const: 'jwt' }, redirect_uri: { type: 'string', format: 'uri' },
@@ -204,8 +256,8 @@ function especificacionAS(e, v) {
         SfaUser: { type: 'object', required: ['documentType', 'documentNumber'], description: 'Extensión del SFA: usuario que la ERD espera que se autentique (Cap. 5.2).', properties: { documentType: { type: 'string', example: 'DNI' }, documentNumber: { type: 'string' } } },
         AuthorizationDetail: ad,
         PARResponse: { type: 'object', properties: { request_uri: { type: 'string' }, expires_in: { type: 'integer', example: 90 } } },
-        TokenCode: { type: 'object', required: ['grant_type', 'code', 'redirect_uri', 'code_verifier', 'client_id'], properties: { grant_type: { const: 'authorization_code' }, code: { type: 'string' }, redirect_uri: { type: 'string' }, code_verifier: { type: 'string' }, client_id: { type: 'string' } } },
-        TokenRefresh: { type: 'object', required: ['grant_type', 'refresh_token', 'client_id'], properties: { grant_type: { const: 'refresh_token' }, refresh_token: { type: 'string' }, client_id: { type: 'string' } } },
+        TokenCode: { type: 'object', required: ['grant_type', 'code', 'redirect_uri', 'code_verifier', 'client_id'], properties: { grant_type: { const: 'authorization_code' }, code: { type: 'string', example: 'SplxlOBeZQQYbYS6WxSbIA' }, redirect_uri: { type: 'string', example: v.redirect_uri }, code_verifier: { type: 'string', example: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk' }, client_id: { type: 'string', example: v.client_id } } },
+        TokenRefresh: { type: 'object', required: ['grant_type', 'refresh_token', 'client_id'], properties: { grant_type: { const: 'refresh_token' }, refresh_token: { type: 'string', example: '8xLOxBtZp8' }, client_id: { type: 'string', example: v.client_id } } },
         TokenResponse: { type: 'object', properties: { access_token: { type: 'string' }, id_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer', example: 600 }, refresh_token: { type: 'string' }, grant_id: { type: 'string' }, authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } },
         GrantResumen: { type: 'object', properties: { grant_id: { type: 'string' }, status: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] }, created_at: { type: 'string', format: 'date-time' }, validTo: { type: 'string', format: 'date-time' } } },
         Grant: { allOf: [ref('#/components/schemas/GrantResumen'), { type: 'object', properties: { authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } }] },
@@ -227,7 +279,7 @@ function especificacionRS(e, v) {
         tags: [TYPES[r.type].nombre], summary: ACTIONS[r.type][r.action], operationId: r.action,
         description: `Habilitado por la action ${r.action} (type ${r.type}). El RS valida por introspección que el token esté activo, que su grant esté autorizado y que lo incluya; ${r.recurso ? 'que el recurso esté entre los identifier consentidos; ' : ''}y la ventana validFrom / validTo (Cap. 7.1.1, Anexo 4 · 4.6).`,
         security: [{ mtls: [], bearer: [] }],
-        parameters: [...PARAM_FIRMA, ...(r.recurso ? [{ name: id, in: 'path', required: true, schema: { type: 'string' }, description: 'Identificador opaco obtenido del listado.' }] : [])],
+        parameters: [...PARAM_FIRMA, ...(r.recurso ? [{ name: id, in: 'path', required: true, schema: { type: 'string' }, description: 'Identificador opaco obtenido del listado.', example: r.type === CUENTAS ? (e.productos.persona.find((x) => x.type === CUENTAS)?.id || 'ACC-4821') : (e.productos.persona.find((x) => x.type !== CUENTAS)?.id || 'CC-7731') }] : [])],
         responses: {
           200: { description: 'Datos', headers: FIRMA_RESP, content: { 'application/json': { schema: { type: 'object' }, example: DATOS[r.action] } } },
           400: err('Falta x-fapi-interaction-id u otro parámetro obligatorio', ['invalid_request']),

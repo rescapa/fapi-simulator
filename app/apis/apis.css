@@ -130,6 +130,8 @@ body.pagina-apis { --ancho: min(100% - 2 * var(--e-5), 1920px); }
 .c-swagger .swagger-ui .info .description p { font-size: var(--t-3); color: var(--text-dim); }
 .c-swagger .swagger-ui .opblock-tag { font-size: var(--t-5); color: var(--mbc-navy); }
 .c-swagger .swagger-ui .opblock .opblock-summary-description { color: var(--text); font-size: var(--t-2); }
+.c-swagger .swagger-ui .markdown pre, .c-swagger .swagger-ui .renderedMarkdown pre { background: var(--code-bg); color: var(--code-text); border-radius: var(--radius-sm); padding: var(--e-3); }
+.c-swagger .swagger-ui .markdown pre code, .c-swagger .swagger-ui .renderedMarkdown pre code { color: inherit; background: none; font-family: var(--font-mono); }
 .c-swagger .swagger-ui .highlight-code, .c-swagger .swagger-ui .microlight { background: var(--code-bg) !important; color: var(--code-text) !important; border-radius: var(--radius-sm); }
 
 /* Ventana de la entidad (autorización) */
