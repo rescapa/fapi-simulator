@@ -5,7 +5,7 @@ import { nube, peticion, llamar } from './nube.js';
 import { importarClave, exportarPublica, exportarPrivada } from './cripto.js';
 
 const OPERACIONES = [
-  'par', 'autorizar', 'autenticar', 'decidir', 'token', 'llamarRS', 'consultarGrant', 'revocarGrant',
+  'par', 'autorizar', 'autenticar', 'decidir', 'token', 'llamarRS', 'consultarGrant', 'revocarGrant', 'listarGrants', 'historialGrant',
   'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar',
   'accederBancaEPD', 'consultarDesdeEPD', 'revocarDesdeEPD', 'sembrarOtrasERD', 'olvidarUltimo', 'elegirEntidad'
 ];

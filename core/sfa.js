@@ -209,7 +209,7 @@ const esTitular = (g, sub) => !!g && !!sub && (g.sub === sub || (g.facultados ||
 export function estadoGrant(g) {
   if (g && g.estado === 'Authorised' && new Date(g.validTo).getTime() < reloj.ahora()) {
     g.estado = 'Expired';
-    g.historial.push({ hora: reloj.ahora(), evento: 'Expirado por validTo' });
+    g.historial.push({ hora: reloj.ahora(), evento: 'Expirado por validTo', tipo: 'expired', canal: 'AS' });
   }
   return g?.estado;
 }
@@ -554,7 +554,7 @@ async function materializar(m, s) {
       g = {
         id: `grt_${uuid()}`, clientId: r.client_id, erd: 'Finanzia (ficticia)', sub: s.auth.sub, estado: 'Authorised', ad,
         validTo: ad.map((o) => o.validTo).sort().at(-1), creado: reloj.ahora(),
-        historial: [{ hora: reloj.ahora(), evento: 'Creado (create)' }],
+        historial: [{ hora: reloj.ahora(), evento: 'Creado (create)', tipo: 'created', canal: 'ERD' }],
         firmas: s.conjunta?.firmantes,
         // Cap. 8.8: todo firmante facultado puede revocar el grant resultante.
         facultados: s.conjunta ? FIRMANTES.map((n) => subDe(m, Object.keys(PERSONAS).find((d) => PERSONAS[d].nombre === n))).filter(Boolean) : []
@@ -572,11 +572,11 @@ async function materializar(m, s) {
         }
       }
       g.validTo = g.ad.map((o) => o.validTo).sort().at(-1);
-      g.historial.push({ hora: reloj.ahora(), evento: 'Ampliado (merge)' });
+      g.historial.push({ hora: reloj.ahora(), evento: 'Ampliado (merge)', tipo: 'merged', canal: 'ERD' });
     } else if (r.grant_management_action === 'replace') {
       g.ad = conIdentificadores(r.authorization_details, s.identificadores);
       g.validTo = g.ad.map((o) => o.validTo).sort().at(-1);
-      g.historial.push({ hora: reloj.ahora(), evento: 'Reemplazado (replace)' });
+      g.historial.push({ hora: reloj.ahora(), evento: 'Reemplazado (replace)', tipo: 'replaced', canal: 'ERD' });
     }
     // Cap. 8.5: el nuevo alcance exige tokens nuevos; los anteriores dejan de valer al aprobarse la operación.
     let invalidados = 0;
@@ -735,9 +735,94 @@ export async function consultarGrant(m, { mtls, tokenTexto, grantId, cabeceras =
   return r;
 }
 
+// ---------- AS · Listado e historial de grants (Cap. 8.5: extensión del SFA) ----------
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+const ESTADOS = ['Authorised', 'Revoked', 'Expired'];
+
+// page (desde 1), page-size (25 por defecto, 100 como máximo) y, en el listado, status.
+function leerPaginacion(q = {}, conStatus) {
+  const page = q.page === undefined ? 1 : Number(q.page);
+  const size = q['page-size'] === undefined ? 25 : Number(q['page-size']);
+  const valida = Number.isInteger(page) && page >= 1 && Number.isInteger(size) && size >= 1 && size <= 100
+    && (!conStatus || q.status === undefined || ESTADOS.includes(q.status));
+  return valida ? { page, size, status: conStatus ? q.status : undefined } : null;
+}
+
+const conConsulta = (base, q) => {
+  const t = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined)).toString();
+  return t ? `${base}?${t}` : base;
+};
+
+function paginar(base, items, { page, size, status }) {
+  const paginas = Math.max(1, Math.ceil(items.length / size));
+  const enlace = (n) => conConsulta(base, { status, page: n, 'page-size': size });
+  return {
+    data: items.slice((page - 1) * size, page * size),
+    links: { self: enlace(page), first: enlace(1), ...(page > 1 ? { prev: enlace(page - 1) } : {}), ...(page < paginas ? { next: enlace(page + 1) } : {}), last: enlace(paginas) },
+    meta: { totalRecords: items.length, totalPages: paginas }
+  };
+}
+
+// Eventos de un grant; los guardados antes de tener tipo y canal se deducen de su texto.
+function eventosDe(g) {
+  return [...g.historial].sort((a, b) => a.hora - b.hora).map((h) => ({
+    type: h.tipo || (/Ampliado/.test(h.evento) ? 'merged' : /Reemplazado/.test(h.evento) ? 'replaced' : /Revocado/.test(h.evento) ? 'revoked' : /Expirado/.test(h.evento) ? 'expired' : 'created'),
+    time: iso(h.hora),
+    channel: h.canal || (/Expirado/.test(h.evento) ? 'AS' : /banca/.test(h.evento) ? 'EPD' : 'ERD')
+  }));
+}
+
+export async function listarGrants(m, { mtls, tokenTexto, consulta = {}, cabeceras = {} }) {
+  const { lista, ok } = comprobador();
+  const base = `${epd(m).mtls}/grants`;
+  const peticion = { metodo: 'GET', url: conConsulta(base, consulta), cabeceras: { Authorization: 'Bearer eyJ…', ...cabeceras }, mtls };
+  let r;
+  if (!validarCliente(m, mtls, ERD.clientId, ok)) r = error(401, 'invalid_client');
+  else if (!(await firmaPeticion(m, peticion, ok, `Bearer ${tokenTexto}`))) r = error(401, 'invalid_signature');
+  else {
+    // El usuario (sub) y el cliente salen del access token: el de cualquier grant autorizado del usuario con esa ERD.
+    const a = buscarAccess(m, tokenTexto);
+    const g = a && m.as.grants.get(a.grantId);
+    const p = leerPaginacion(consulta, true);
+    if (!ok('Access token activo, de un grant autorizado y ligado al certificado (cnf)', 'Anexo 4 · 4.5', a && a.activo && reloj.ahora() < a.exp && a.cnf === mtls && estadoGrant(g) === 'Authorised')) r = error(401, 'invalid_token');
+    else if (!ok('El token incluye el scope grant_management_query', 'Cap. 8.5 · Anexo 4 · 4.5', String(a.scope).split(' ').includes('grant_management_query'))) r = error(403, 'insufficient_scope');
+    else if (!ok('page, page-size y status válidos', 'Cap. 8.5 · Anexo 4 · 4.5', p)) r = error(400, 'invalid_request', 'Parámetros de paginación no válidos');
+    else {
+      const delUsuario = [...m.as.grants.values()].filter((x) => esTitular(x, a.sub));
+      const delCliente = delUsuario.filter((x) => x.clientId === g.clientId);
+      ok(`La EPD custodia ${delUsuario.length} grants del usuario; solo se devuelven los ${delCliente.length} de este cliente`, 'Cap. 8.1 · 8.9', true);
+      ok('Sin datos de los recursos subyacentes: estado, alcance y vigencia', 'Cap. 8.9', true);
+      const items = delCliente.filter((x) => !p.status || estadoGrant(x) === p.status).sort((x, y) => y.creado - x.creado)
+        .map((x) => ({ grant_id: x.id, status: estadoGrant(x), created_at: iso(x.creado), validTo: x.validTo, authorization_details: x.ad }));
+      r = { estado: 200, cuerpo: paginar(base, items, p) };
+    }
+  }
+  r = await firmada(m, peticion, r);
+  http('erd', 'as', 'Listado de grants (GET /grants)', peticion, r, { comprobaciones: lista });
+  return r;
+}
+
+export async function historialGrant(m, { mtls, tokenTexto, grantId, consulta = {}, cabeceras = {} }) {
+  const { lista, ok } = comprobador();
+  const base = `${epd(m).mtls}/grants/${grantId}/history`;
+  const peticion = { metodo: 'GET', url: conConsulta(base, consulta), cabeceras: { Authorization: 'Bearer eyJ…', ...cabeceras }, mtls };
+  const p = leerPaginacion(consulta, false);
+  let r = !validarCliente(m, mtls, ERD.clientId, ok) ? error(401, 'invalid_client')
+    : !(await firmaPeticion(m, peticion, ok, `Bearer ${tokenTexto}`)) ? error(401, 'invalid_signature')
+      : validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_query' }, ok);
+  if (!r && !ok('page y page-size válidos', 'Cap. 8.5 · Anexo 4 · 4.5', p)) r = error(400, 'invalid_request', 'Parámetros de paginación no válidos');
+  if (!r) {
+    ok('Eventos en orden cronológico, con tipo, hora y canal', 'Cap. 8.5', true);
+    r = { estado: 200, cuerpo: paginar(base, eventosDe(m.as.grants.get(grantId)), p) };
+  }
+  r = await firmada(m, peticion, r);
+  http('erd', 'as', 'Historial del grant (GET /grants/{id}/history)', peticion, r, { comprobaciones: lista });
+  return r;
+}
+
 function revocar(m, g, origen) {
   g.estado = 'Revoked';
-  g.historial.push({ hora: reloj.ahora(), evento: `Revocado desde ${origen}` });
+  g.historial.push({ hora: reloj.ahora(), evento: `Revocado desde ${origen}`, tipo: 'revoked', canal: /banca/.test(origen) ? 'EPD' : 'ERD' });
   for (const rt of m.as.refresh.values()) if (rt.grantId === g.id) Object.assign(rt, { activo: false, motivo: 'revocación' });
 }
 
@@ -791,14 +876,14 @@ export function sembrarOtrasERD(m, documento) {
     const g = {
       id: `grt_${uuid()}`, clientId: uuid(), erd, sub: subDe(m, documento), estado: 'Authorised',
       ad: [{ type: CUENTAS, purpose: { code: codigo, detail: detalle }, actions, identifier: ids, recurringIndicator: true, frequency: frecuencia, validFrom: iso(desde), validTo }],
-      validTo, creado: desde, historial: [{ hora: desde, evento: 'Creado (create)' }]
+      validTo, creado: desde, historial: [{ hora: desde, evento: 'Creado (create)', tipo: 'created', canal: 'ERD' }]
     };
     if (revocadoHaceDias) {
       g.estado = 'Revoked';
-      g.historial.push({ hora: ahora - revocadoHaceDias * DIA, evento: 'Revocado desde la banca móvil de la EPD' });
+      g.historial.push({ hora: ahora - revocadoHaceDias * DIA, evento: 'Revocado desde la banca móvil de la EPD', tipo: 'revoked', canal: 'EPD' });
     } else if (new Date(validTo).getTime() < ahora) {
       g.estado = 'Expired';
-      g.historial.push({ hora: new Date(validTo).getTime(), evento: 'Expirado por validTo' });
+      g.historial.push({ hora: new Date(validTo).getTime(), evento: 'Expirado por validTo', tipo: 'expired', canal: 'AS' });
     }
     m.as.grants.set(g.id, g);
     return g;

@@ -84,7 +84,7 @@ const conectada = (ctx) => (epd(ctx.m).ficticio === 'ficticia' ? 'conectada' : '
 const descProducto = (p) => `${p.nombre} ${p.mascara}`;
 
 function grantDe(ctx) {
-  const g = ctx.m.as.grants.get(ctx.tokens?.grantId);
+  const g = ctx.m.as.grants.get(ctx.grantVisto || ctx.tokens?.grantId);
   if (g) estadoGrant(g);
   return g;
 }
@@ -321,7 +321,7 @@ const fichaConsultada = (resto) => ({
   refs: ['Cap. 8.3', 'Cap. 8.5'],
   entrar: (ctx) => E.consultar(ctx),
   ...resto,
-  func: (ctx) => `${funcFicha(ctx)} ${resto.func || ''}`.trim()
+  func: (ctx) => `${funcFicha(ctx)} ${(typeof resto.func === 'function' ? resto.func(ctx) : resto.func) || ''}`.trim()
 });
 
 // ---------- Pasos compartidos de la banca del banco (EPD) ----------
@@ -1021,16 +1021,112 @@ const pasosRevocarEPD = {
 // Las opciones de gestión no preparan nada al empezar: el consentimiento (de ejemplo o de la cartera)
 // se carga cuando la usuaria lo elige en «Entidades conectadas» (Finanzia) o al elegir su banca (EPD).
 
-// ---------- Consultar en Finanzia ----------
+// ---------- Consultar en Finanzia: listado, consulta e historial (Cap. 8.1 y 8.5) ----------
+// La lista no sale del registro de Finanzia: se la pide a la EPD, que custodia los grants de la usuaria
+// y solo le devuelve los suyos. Finanzia necesita para ello el token de algún consentimiento autorizado.
+const EVENTO = { created: ['Creado', 'firma'], merged: ['Ampliado', 'mas'], replaced: ['Reemplazado', 'cambio'], revoked: ['Revocado', 'candado'], expired: ['Expirado', 'reloj'] };
+const canalTexto = (ctx, canal) => ({ ERD: 'desde Finanzia', EPD: `desde la banca de ${B(ctx)}`, AS: 'al vencer su vigencia' }[canal] || '');
+const titularDe = (ad) => (deEmpresa({ ad }) ? 'empresa' : 'persona');
+
 const pasosConsultaERD = {
-  login: pasoLoginERD('bancos', 'Quiere ver qué comparte con Finanzia.'),
-  bancos: pasoBancosERD('ficha'),
+  login: pasoLoginERD('entidades', 'Quiere ver qué comparte con Finanzia.'),
+  entidades: {
+    titulo: 'Entidades conectadas en Finanzia', quien: 'Usuario · ERD (login propio)',
+    func: 'Finanzia sabe con qué entidades está conectada porque guardó los tokens de cada consentimiento. Pero la lista de consentimientos no sale de su registro: se la pide a cada entidad (EPD), que es quien custodia los grants de la usuaria (Cap. 8.1).',
+    alPulsar: 'Al elegir una entidad, Finanzia pide a su AS la lista de grants (GET /grants) con el access token de cualquiera de sus consentimientos autorizados en ella; si ha caducado, antes lo renueva con el refresh token.',
+    refs: ['Cap. 8.1', 'Cap. 8.5'], principal: 'elegir',
+    pantalla: (ctx) => movil({
+      titulo: 'Entidades conectadas', sub: 'Lucía Ramos',
+      cuerpo: `<div class="lista-m">${Object.values(ENTIDADES).map((e) => {
+        if (!mios(ctx)) return fila({ ico: 'banco', t: nombreEntidad(e), s: `${e.tipo} · 1 consentimiento de ejemplo`, accion: 'elegir', arg: e.clave });
+        const suyos = ctx.cartera.filter((c) => c.banco === e.clave);
+        const activos = suyos.filter((c) => c.estadoGrant === 'Authorised').length;
+        return suyos.length
+          ? fila({ ico: 'banco', t: nombreEntidad(e), s: `${e.tipo} · ${activos} ${activos === 1 ? 'autorizado' : 'autorizados'} de ${suyos.length}`, accion: 'elegir', arg: e.clave })
+          : fila({ ico: 'banco', t: nombreEntidad(e), s: `${e.tipo} · sin conectar`, fin: '' });
+      }).join('')}</div>
+        ${mios(ctx) && !ctx.cartera.length ? aviso('warn', 'info', 'Aún no has creado consentimientos', 'Haz antes un alta o una actuación conjunta, o elige «Ejemplo» en Ajustes.') : ''}
+        ${aviso('', 'info', '', 'El detalle de cada consentimiento lo da la entidad, no la app.')}`
+    }),
+    acciones: {
+      elegir: async (ctx, clave) => {
+        clave = ENTIDADES[clave] ? clave : (mios(ctx) ? ctx.cartera[0]?.banco : null) || 'andino';
+        await E.elegirEntidad(ctx, clave);
+        Object.assign(ctx, { grantVisto: null, sinToken: false, listado: null, historial: null });
+        if (mios(ctx)) {
+          const suyos = ctx.cartera.filter((c) => c.banco === clave);
+          if (!suyos.length) return null;
+          // La EPD custodia todos los consentimientos dados en ella: se reúnen en su AS.
+          await combinarCartera(ctx.m, suyos);
+          const vivo = suyos.find((c) => c.estadoGrant === 'Authorised' && c.tokens?.refresh);
+          if (vivo) Object.assign(ctx, { tokens: structuredClone(vivo.tokens), propio: vivo, seleccion: new Set(vivo.seleccion || []) });
+          else ctx.sinToken = true;
+        } else {
+          await E.sembrar(ctx);
+        }
+        // También custodia los que la usuaria dio a otras apps: la EPD no se los devuelve a Finanzia.
+        await AS.sembrarOtrasERD(ctx.m, ctx.dni);
+        return 'lista';
+      }
+    }
+  },
+  lista: {
+    titulo: (ctx) => `Consentimientos en ${B(ctx)}`, quien: 'ERD → AS (GET /grants, sin el usuario)',
+    entrar: async (ctx) => { if (!ctx.sinToken) await E.listar(ctx); },
+    func: (ctx) => (ctx.sinToken
+      ? `Finanzia no tiene ningún consentimiento autorizado en ${B(ctx)}: sin un access token no puede pedir la lista (Cap. 8.5). Para volver a consultar necesitaría un consentimiento nuevo.`
+      : ctx.listado
+        ? `${ctx.renovado ? 'Finanzia ha renovado su access token con el refresh token y ha' : 'Finanzia ha'} pedido la lista con GET /grants. ${B(ctx)} custodia los consentimientos que la usuaria ha dado a cualquier app (Cap. 8.1), pero solo le devuelve los de Finanzia: el usuario y el cliente salen del access token, así que los ${OTRAS_APPS} de otras apps no aparecen. La respuesta va paginada (page y page-size) con links y meta: ${ctx.listado.meta.totalRecords} en ${ctx.listado.meta.totalPages} ${ctx.listado.meta.totalPages === 1 ? 'página' : 'páginas'}. No incluye datos de las cuentas.`
+        : 'Finanzia no ha podido obtener la lista de consentimientos.'),
+    alPulsar: 'Al abrir uno, Finanzia lo consulta (GET /grants/{grant_id}) con el mismo access token.',
+    refs: ['Cap. 8.1', 'Cap. 8.5', 'Anexo 4 · 4.5'], principal: (ctx) => (ctx.listado?.data.length ? 'ver' : null),
+    pantalla: (ctx) => movil({
+      titulo: B(ctx), sub: 'Tus consentimientos con Finanzia',
+      cuerpo: ctx.listado
+        ? `<div class="lista-m">${ctx.listado.data.map((x) => fila({
+          ico: titularDe(x.authorization_details) === 'empresa' ? 'usuarios' : 'cuenta', t: PERFIL[titularDe(x.authorization_details)],
+          s: `${tagEstado(x.status)} · dado el ${fecha(x.created_at)} · hasta ${fecha(x.validTo)}<br>${productosCortos([...new Set(x.authorization_details.flatMap((o) => o.identifier || []))])} · ref. ${refCorta(x.grant_id)}`,
+          accion: 'ver', arg: x.grant_id
+        })).join('')}</div>
+          <p class="dim">${ctx.listado.meta.totalRecords} en total · página 1 de ${ctx.listado.meta.totalPages}</p>`
+        : aviso('warn', 'info', ctx.sinToken ? 'Sin consentimientos vigentes' : 'No se pudo obtener la lista', ctx.sinToken ? `Finanzia no puede consultar ${B(ctx)} sin un consentimiento autorizado.` : '')
+    }),
+    acciones: {
+      ver: (ctx, id) => {
+        const datos = ctx.listado?.data || [];
+        ctx.grantVisto = (datos.find((x) => x.grant_id === id) || datos[0])?.grant_id || null;
+        return ctx.grantVisto ? 'ficha' : null;
+      }
+    }
+  },
   ficha: fichaConsultada({
-    func: 'Finanzia solo ve sus propios consentimientos: los que la usuaria haya dado a otras apps no le constan.',
-    alPulsar: 'Consultar de nuevo repite GET /grants/{grant_id}; si el access token ha caducado, Finanzia lo renueva antes.',
-    pantalla: (ctx) => fichaERD(ctx, { pie: btn('Consultar de nuevo', 'consultar', { tipo: 'secondary', ico: 'reiniciar' }) }),
-    acciones: { consultar: async (ctx) => { await E.consultar(ctx); return null; } }
-  })
+    func: (ctx) => (ctx.grantVisto && ctx.grantVisto !== ctx.tokens?.grantId ? 'El token es de otro de sus consentimientos: el AS comprueba que el grant consultado también es de Finanzia y de esta usuaria.' : ''),
+    alPulsar: 'Ver historial pide a la entidad los eventos de este grant (GET /grants/{grant_id}/history).',
+    principal: 'historial',
+    pantalla: (ctx) => fichaERD(ctx, { pie: `${btn('Ver historial', 'historial', { ico: 'reloj' })}${btn('Volver a la lista', 'volver', { tipo: 'ghost', ico: 'izquierda' })}` }),
+    acciones: { historial: () => 'historial', volver: () => 'lista' }
+  }),
+  historial: {
+    titulo: 'Historial del consentimiento', quien: 'ERD → AS (GET /grants/{grant_id}/history)',
+    entrar: (ctx) => E.historial(ctx),
+    func: (ctx) => (ctx.historial
+      ? `La entidad devuelve, paginados y en orden cronológico, los ${ctx.historial.meta.totalRecords} eventos del grant, cada uno con su tipo, su hora y el canal en que se produjo (Cap. 8.5). Sirven para auditar el consentimiento, también los cambios hechos desde la banca.`
+      : 'Finanzia no ha podido obtener el historial.'),
+    alPulsar: 'Vuelve a la lista de consentimientos de esta entidad.',
+    refs: ['Cap. 8.1', 'Cap. 8.5'], principal: 'volver',
+    pantalla: (ctx) => movil({
+      titulo: 'Historial', sub: `${B(ctx)} · ref. ${refCorta(ctx.grantVisto)}`,
+      cuerpo: ctx.historial
+        ? `<ol class="pasos-m">${ctx.historial.data.map((ev) => {
+          const [nombre, ico] = EVENTO[ev.type] || [ev.type, 'check'];
+          return `<li class="hecho"><span class="n">${icono(ico)}</span><span><strong>${nombre} ${canalTexto(ctx, ev.channel)}</strong><br><span class="s">${fecha(ev.time)} · ${hora(new Date(ev.time).getTime())}</span></span></li>`;
+        }).join('')}</ol>`
+        : aviso('warn', 'info', 'No se pudo obtener el historial'),
+      pie: btn('Volver a la lista', 'volver', { tipo: 'secondary', ico: 'izquierda' })
+    }),
+    acciones: { volver: () => 'lista' }
+  },
+  'error-erd': pasoErrorERD
 };
 
 // ---------- Consultar en la banca ----------
@@ -1086,10 +1182,10 @@ export const FLUJOS = [
     pasos: { ...pasosAlta, ...pasosConjunta }
   },
   {
-    id: 'consulta-erd', grupo: 'erd', previo: true, nombre: 'Consultar en Finanzia', sub: 'Grant Management · query',
-    resumen: 'Finanzia renueva su token y consulta el estado, el alcance y la vigencia del consentimiento sin pedir nada a la usuaria.',
-    refs: ['Cap. 8.5', 'Cap. 8.6'],
-    escenarios: ['normal'], inicio: 'login', camino: ['login', 'bancos', 'ficha'],
+    id: 'consulta-erd', grupo: 'erd', previo: true, nombre: 'Consultar en Finanzia', sub: 'Grant Management · listado, query e historial',
+    resumen: 'Finanzia pide a la entidad la lista de sus consentimientos (GET /grants, paginada), consulta uno y su historial, sin pedir nada a la usuaria.',
+    refs: ['Cap. 8.1', 'Cap. 8.5', 'Cap. 8.6'],
+    escenarios: ['normal'], inicio: 'login', camino: ['login', 'entidades', 'lista', 'ficha', 'historial'],
     pasos: pasosConsultaERD
   },
   {

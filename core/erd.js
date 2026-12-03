@@ -300,7 +300,8 @@ export function iniciarSesionERD(ctx) {
     ]
   });
 }
-export async function consultar(ctx) {
+// Consulta de un grant concreto: por defecto, el del token; en «Consultar en Finanzia», el elegido en la lista.
+export async function consultar(ctx, grantId = ctx.grantVisto || ctx.tokens.grantId) {
   ctx.consultaFallida = null;
   const renovacion = await asegurarAccess(ctx);
   if (renovacion && renovacion.estado !== 200) {
@@ -309,11 +310,42 @@ export async function consultar(ctx) {
     return renovacion;
   }
   ctx.renovado = !!renovacion || ctx.renovado;
-  const url = `${endpoint(ctx, 'grant_management_endpoint')}/${ctx.tokens.grantId}`;
+  const url = `${endpoint(ctx, 'grant_management_endpoint')}/${grantId}`;
   const cab = await cabeceras(ctx, 'GET', url, '', true, `Bearer ${ctx.tokens.access}`);
-  const r = await recibir(ctx, 'GET', url, await AS.consultarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId: ctx.tokens.grantId, cabeceras: cab }));
+  const r = await recibir(ctx, 'GET', url, await AS.consultarGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId, cabeceras: cab }));
   if (r.estado === 200) ctx.consulta = r.cuerpo;
   else ctx.consultaFallida = r;
+  return r;
+}
+
+// ---------- Listado e historial (Cap. 8.5, extensión del SFA) ----------
+// Con el access token de cualquiera de sus grants autorizados, Finanzia pide a la EPD los grants que
+// la usuaria le ha dado a ella; la EPD no le devuelve los de otras ERD.
+const conConsulta = (base, q) => {
+  const t = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined)).toString();
+  return t ? `${base}?${t}` : base;
+};
+
+export async function listar(ctx, consulta = { page: 1, 'page-size': 25 }) {
+  ctx.listado = null;
+  const renovacion = await asegurarAccess(ctx);
+  if (renovacion && renovacion.estado !== 200) return renovacion;
+  ctx.renovado = !!renovacion || ctx.renovado;
+  const url = conConsulta(endpoint(ctx, 'grant_management_endpoint'), consulta);
+  const cab = await cabeceras(ctx, 'GET', url, '', true, `Bearer ${ctx.tokens.access}`);
+  const r = await recibir(ctx, 'GET', url, await AS.listarGrants(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, consulta, cabeceras: cab }));
+  if (r.estado === 200) ctx.listado = r.cuerpo;
+  return r;
+}
+
+export async function historial(ctx, grantId = ctx.grantVisto, consulta = { page: 1, 'page-size': 25 }) {
+  ctx.historial = null;
+  const renovacion = await asegurarAccess(ctx);
+  if (renovacion && renovacion.estado !== 200) return renovacion;
+  const url = conConsulta(`${endpoint(ctx, 'grant_management_endpoint')}/${grantId}/history`, consulta);
+  const cab = await cabeceras(ctx, 'GET', url, '', true, `Bearer ${ctx.tokens.access}`);
+  const r = await recibir(ctx, 'GET', url, await AS.historialGrant(ctx.m, { mtls: ctx.m.huellaErd, tokenTexto: ctx.tokens.access, grantId, consulta, cabeceras: cab }));
+  if (r.estado === 200) ctx.historial = r.cuerpo;
   return r;
 }
 

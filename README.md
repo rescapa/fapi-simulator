@@ -56,7 +56,7 @@ Puesta en marcha (una vez):
 | Dar un consentimiento | Alta del consentimiento (`alta`): PAR + RAR + SCA + JARM + PKCE | request_uri caducado o reutilizado, persona distinta a `sfa_user`, cliente sin rol ERD, `validTo` excesivo, PKCE erróneo, código caducado, certificado distinto, sin firma HTTP |
 | Dar un consentimiento | Alta con dos finalidades (`dos-finalidades`): BAN-01 (6 meses, semanal) y BAN-07 (24 meses, diaria) en una sola solicitud; cada pantalla muestra la finalidad, los permisos, la vigencia y la frecuencia de cada objeto, y el grant vence con la más larga | una finalidad con `validTo` mayor que su vigencia máxima |
 | Dar un consentimiento | Actuación conjunta (`conjunta`): 2 de 3, 24 h, dos móviles | un apoderado rechaza la firma, firmas fuera de plazo |
-| Gestionar desde Finanzia | Consultar en Finanzia (`consulta-erd`): query | — |
+| Gestionar desde Finanzia | Consultar en Finanzia (`consulta-erd`): la entidad devuelve la lista paginada de los consentimientos de Finanzia (`GET /grants`, nunca los de otras apps), la ficha de uno (`GET /grants/{grant_id}`) y su historial de eventos (`GET /grants/{grant_id}/history`) | — |
 | Gestionar desde Finanzia | Ampliar (`ampliar`): merge | — |
 | Gestionar desde Finanzia | Reemplazar (`reemplazar`): replace | — |
 | Gestionar desde Finanzia | Revocar desde Finanzia (`revocar-erd`) | `offline_access` junto con `grant_management_revoke` |
