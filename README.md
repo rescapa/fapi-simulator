@@ -100,7 +100,7 @@ supabase/             Edge Function «banco», esquema SQL y script de despliegu
 assets/               tokens, capa común e iconos MBC (provisionales)
 core/                 dominio: Directorio, AS, RS, cliente ERD, cripto, catálogos del Anexo 1
 app/                  interfaz: flujos y pantallas, motor de pasos, estilos
-prototipos/           galería de prototipos: pantallas de cada paso (index.html) y cabecera, portada y barra (interfaz.html)
+prototipos/           galerías de prototipos (solo en local, fuera del repositorio y de GitHub Pages)
 docs/                 propuesta de prototipos
 ```
 
