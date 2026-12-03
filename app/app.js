@@ -402,8 +402,17 @@ function renderPortada() {
       <p class="hero-texto">Elige entre un banco, una caja y una financiera ficticios, cada uno con su propio servidor de autorización y sus datos, y recorre PAR, RAR y Grant Management viendo a la vez el móvil de la usuaria y cada mensaje técnico, con su comprobación y su capítulo. Los consentimientos que crees quedan guardados para consultarlos, ampliarlos o revocarlos después.</p>
       <ol class="como"><li><span>1</span>Elige una opción</li><li><span>2</span>Avanza con «Siguiente»</li><li><span>3</span>Pulsa un mensaje del diagrama para ver su detalle</li></ol>
       ${htmlMios(cartera)}
+      <p class="enlace-apis">${icono('llave')}¿Integras una ERD o una EPD? <a href="apis.html">Explora y prueba las APIs</a></p>
     </section>
     <div class="columnas">${GRUPOS.map(columna).join('')}</div>
+    <section class="dev" aria-labelledby="dev-titulo">
+      <div class="dev-cab"><div><p class="rotulo-barra">Para desarrolladores</p><h2 id="dev-titulo">Prueba las APIs del perfil</h2></div><a class="btn btn-primary btn-sm" href="apis.html">Abrir la consola ${icono('derecha')}</a></div>
+      <div class="dev-piezas">
+        <div class="dev-pieza"><span class="columna-icono">${icono('pantalla')}</span><div><strong>Consola</strong><p>Los endpoints del AS, del RS y del Directorio como una colección. Invócalos contra el simulador: la consola firma las peticiones y simula el mTLS.</p></div></div>
+        <div class="dev-pieza"><span class="columna-icono">${icono('documento')}</span><div><strong>Especificaciones</strong><p>OpenAPI 3.1 de cada API, con el YAML y la documentación interactiva, como en editor.swagger.io.</p></div></div>
+        <div class="dev-pieza"><span class="columna-icono">${icono('copiar')}</span><div><strong>Descargas</strong><p>Colección y entorno de Postman de referencia, y los YAML de cada API.</p></div></div>
+      </div>
+    </section>
     <details class="errores">
       <summary>${icono('laboratorio')}<span><strong>Probar errores</strong><span>${total} escenarios que provocan un fallo y muestran la comprobación que lo detecta</span></span>${icono('derecha')}</summary>
       <div class="errores-rejilla">${grupos}</div>
@@ -605,6 +614,7 @@ $('#siguiente').insertAdjacentHTML('beforeend', icono('derecha'));
 $('#reiniciar').insertAdjacentHTML('afterbegin', icono('reiniciar'));
 $('#inicio').insertAdjacentHTML('afterbegin', icono('izquierda'));
 $('#ajustes').insertAdjacentHTML('afterbegin', icono('llave'));
+$('#enlace-apis').insertAdjacentHTML('afterbegin', icono('llave'));
 
 // ---------- Banco en la nube o en local ----------
 function pintarModo() {

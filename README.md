@@ -90,6 +90,14 @@ Toda llamada de la ERD al AS (PAR, token, Grant Management) y al RS (APIs) va fi
 - **Valores de `tag`:** la versión final de FAPI 2.0 Message Signing no regula la firma HTTP; los valores se toman de sus borradores y son una convención del simulador, a la espera de que el Perfil SFA los fije.
 - **Fuera de alcance:** el descubrimiento de metadata (RFC 8414) es público y no va firmado.
 
+## Consola de APIs
+
+`apis.html` (botón «APIs» de la cabecera y sección «Para desarrolladores» de la portada) reúne los 23 endpoints del AS, del RS y del Directorio de la entidad elegida:
+
+- **Colección:** al estilo de Postman, con variables (`{{access_token}}`, `{{grant_id}}`…) que se rellenan con las respuestas. Las peticiones van contra el mismo AS y RS del simulador (en local o en la nube): la consola firma el request object (JAR) y cada petición (RFC 9421) con la clave de Finanzia, simula el mTLS con la huella del certificado, verifica la firma de las respuestas y muestra las comprobaciones de la norma. La autorización se completa en una ventana con la autenticación y el consentimiento de la usuaria. «Firma y mTLS» permite quitar la firma o cambiar de certificado para ver los rechazos.
+- **Especificaciones:** OpenAPI 3.1 del AS, del RS y del Directorio, generadas desde el catálogo (`app/apis/openapi.js`), con el YAML y Swagger UI (desde CDN) como en editor.swagger.io. «Try it out» está desactivado: las llamadas se hacen desde la colección.
+- **Descargas:** colección y entorno de Postman **de referencia** (documentan cabeceras y cuerpos; no se ejecutan tal cual porque las entidades son ficticias y Postman no simula el mTLS ni firma con PS256/ES256 sin scripts) y los YAML de cada API.
+
 ## Estructura
 
 ```
@@ -99,7 +107,8 @@ config.js             configuración pública de Supabase y Turnstile (null = so
 supabase/             Edge Function «banco», esquema SQL y script de despliegue
 assets/               tokens, capa común e iconos MBC (provisionales)
 core/                 dominio: Directorio, AS, RS, cliente ERD, cripto, catálogos del Anexo 1
-app/                  interfaz: flujos y pantallas, motor de pasos, estilos
+app/                  interfaz: flujos y pantallas, motor de pasos, estilos; app/apis/: consola de APIs
+apis.html             consola de APIs (colección, especificaciones y descargas)
 prototipos/           galerías de prototipos (solo en local, fuera del repositorio y de GitHub Pages)
 docs/                 propuesta de prototipos
 ```

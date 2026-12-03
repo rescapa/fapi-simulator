@@ -31,6 +31,8 @@ body > :not(.cab-app) { width: var(--ancho); margin-inline: auto; }
 .cab-btn { display: inline-flex; align-items: center; gap: var(--e-1); white-space: nowrap; font: inherit; font-size: var(--t-2); font-weight: 600; color: inherit; background: transparent; border: 1px solid color-mix(in srgb, var(--mbc-white) 40%, transparent); border-radius: var(--pill); padding: 5px var(--e-3); cursor: pointer; }
 .cab-btn svg { width: 16px; height: 16px; flex: none; }
 .btn-modo:hover, .btn-modo[aria-pressed="true"] { background: var(--mbc-white); color: var(--mbc-navy); }
+.btn-apis { text-decoration: none; }
+.btn-apis:hover { background: var(--mbc-white); color: var(--mbc-navy); }
 .chip-banco { border-color: transparent; background: color-mix(in srgb, var(--mbc-white) 12%, transparent); }
 .chip-banco:not(.nube) { border: 1px dashed color-mix(in srgb, var(--mbc-white) 60%, transparent); background: transparent; }
 .chip-banco:hover { background: color-mix(in srgb, var(--mbc-white) 22%, transparent); }
@@ -108,6 +110,19 @@ body.en-portada > .controles, body.en-portada > .diagrama, body.en-portada > .zo
 .mios .dim { color: var(--text-dim); }
 .mios:has(.confirmar-vaciar:not([hidden])) { border-radius: var(--radius); }
 .columnas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e-5); align-items: start; }
+/* Entrada a la consola de APIs (portada) */
+.enlace-apis { display: flex; flex-wrap: wrap; align-items: center; gap: var(--e-2); font-size: var(--t-3); color: var(--text-dim); }
+.enlace-apis svg { width: 16px; height: 16px; color: var(--mbc-electric); }
+.enlace-apis a { color: var(--mbc-navy); font-weight: 700; text-underline-offset: 3px; }
+.dev { display: grid; gap: var(--e-4); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--e-5); }
+.dev-cab { display: flex; flex-wrap: wrap; gap: var(--e-3); align-items: center; justify-content: space-between; }
+.dev-cab h2 { font-size: var(--t-6); color: var(--mbc-navy); }
+.dev-cab .btn { display: inline-flex; align-items: center; gap: var(--e-1); text-decoration: none; }
+.dev-cab .btn svg { width: 16px; height: 16px; }
+.dev-piezas { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--e-4); }
+.dev-pieza { display: flex; gap: var(--e-3); }
+.dev-pieza strong { color: var(--mbc-navy); }
+.dev-pieza p { font-size: var(--t-2); color: var(--text-dim); margin-top: 2px; line-height: 1.45; }
 .columna { display: grid; gap: var(--e-3); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--e-5); }
 .columna-cab { display: flex; gap: var(--e-3); }
 .columna-icono { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: var(--radius-sm); background: var(--mbc-electric-soft); color: var(--mbc-electric); }
