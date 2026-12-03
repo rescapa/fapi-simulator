@@ -10,6 +10,7 @@ import { AS, partirDePropio as copiarPropio } from './banco.js';
 
 export const FINALIDAD = 'Evaluar tu solicitud de préstamo personal con tus saldos, movimientos y líneas de tarjeta.';
 const FINALIDAD_CUENTAS = 'Evaluar tu solicitud de préstamo personal con tus saldos y movimientos.';
+const FINALIDAD_FINANZAS = 'Mostrarte cada día en Finanzia el saldo de tus cuentas para ayudarte a organizar tus gastos.';
 export const SCOPE_ALTA = 'openid offline_access grant_management_query';
 
 const nota = (titulo, texto) => registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo, nota: texto });
@@ -98,10 +99,18 @@ export function adAlta(ctx) {
   // La finalidad literal describe solo lo que se pide (sin tarjetas si la entidad no las emite).
   const detalle = tipos.includes(TARJETAS) ? FINALIDAD : FINALIDAD_CUENTAS;
   const base = { purpose: { code: 'BAN-01', detail: detalle }, recurringIndicator: true, frequency: 'FREQ=WEEKLY;INTERVAL=1', validFrom: desde, validTo: hasta };
-  return [
+  const ad = [
     { type: CUENTAS, ...base, actions: ['ReadAccountList', 'ReadAccountBalances', 'ReadAccountTransactions'] },
     { type: TARJETAS, ...base, actions: ['ReadCreditCardList', 'ReadCreditCardLimits'] }
   ].filter((o) => tipos.includes(o.type));
+  // «Alta con dos finalidades» (Cap. 7.1): un segundo objeto con su propia finalidad, vigencia y frecuencia.
+  if (ctx.m.opciones.finalidades === 2) {
+    ad.push({
+      type: CUENTAS, purpose: { code: 'BAN-07', detail: FINALIDAD_FINANZAS }, recurringIndicator: true, frequency: 'FREQ=DAILY;INTERVAL=1',
+      validFrom: desde, validTo: sumarMeses(desde, ctx.m.escenario === 'vigencia-objeto' ? 130 : 24), actions: ['ReadAccountList', 'ReadAccountBalances']
+    });
+  }
+  return ad;
 }
 
 // ---------- PAR (Cap. 5) ----------

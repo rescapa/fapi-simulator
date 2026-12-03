@@ -22,6 +22,7 @@ export const ESCENARIOS = {
   'codigo-caducado': { nombre: 'Código de autorización caducado (más de 60 s)', flujo: 'alta', esperado: '400 invalid_grant' },
   'cert-distinto': { nombre: 'Certificado distinto al ligado al token', flujo: 'alta', esperado: '401 invalid_token' },
   'sin-firma-http': { nombre: 'Petición a la API sin firma HTTP', flujo: 'alta', esperado: '401 invalid_signature' },
+  'vigencia-objeto': { nombre: 'Una de las finalidades con validTo mayor que su vigencia máxima', flujo: 'dos-finalidades', esperado: '400 invalid_authorization_details' },
   'offline-revoke': { nombre: 'offline_access junto con grant_management_revoke', flujo: 'revocar-erd', esperado: '400 invalid_scope' },
   'firma-rechazada': { nombre: 'Un apoderado rechaza la firma', flujo: 'conjunta', esperado: '303 access_denied · la solicitud decae' },
   'firmas-vencidas': { nombre: 'Firmas conjuntas fuera de plazo (24 h)', flujo: 'conjunta', esperado: '303 access_denied' }
@@ -29,7 +30,7 @@ export const ESCENARIOS = {
 
 // Escenarios de error agrupados por el control que demuestran (portada).
 export const CONTROLES = [
-  { nombre: 'Solicitud PAR y autorización', escenarios: ['uri-caducado', 'uri-reutilizado', 'fuera-rol', 'vigencia-excesiva'] },
+  { nombre: 'Solicitud PAR y autorización', escenarios: ['uri-caducado', 'uri-reutilizado', 'fuera-rol', 'vigencia-excesiva', 'vigencia-objeto'] },
   { nombre: 'Autenticación del usuario', escenarios: ['dni-distinto'] },
   { nombre: 'Canje del código', escenarios: ['pkce-erroneo', 'codigo-caducado'] },
   { nombre: 'Acceso a las APIs', escenarios: ['cert-distinto', 'sin-firma-http'] },
@@ -44,6 +45,32 @@ const minus = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 function resumenAD(ad) {
   return ad.map((o) => `${TYPES[o.type].nombre}: ${o.actions.map((a) => minus(etiquetaAction(o.type, a))).join(', ')}`);
 }
+
+// ---------- Varias finalidades (Cap. 7.1) ----------
+// Cada objeto de authorization_details tiene su finalidad, sus permisos, sus productos, su vigencia y
+// su frecuencia. Los que comparten finalidad, vigencia y frecuencia se agrupan: con una sola finalidad
+// las pantallas se ven como siempre.
+const FRECUENCIA = { DAILY: 'cada día', WEEKLY: 'cada semana', MONTHLY: 'cada mes', YEARLY: 'cada año' };
+const frecuencia = (o) => (o.recurringIndicator === false ? 'una sola vez' : FRECUENCIA[/FREQ=(\w+)/.exec(o.frequency || '')?.[1]] || 'periódicamente');
+function porFinalidad(ad) {
+  const grupos = new Map();
+  for (const o of ad) {
+    const k = JSON.stringify([o.purpose.code, o.purpose.detail, o.validFrom || null, o.validTo, frecuencia(o)]);
+    if (!grupos.has(k)) grupos.set(k, { purpose: o.purpose, validFrom: o.validFrom, validTo: o.validTo, frecuencia: frecuencia(o), objetos: [] });
+    grupos.get(k).objetos.push(o);
+  }
+  return [...grupos.values()];
+}
+const variasFinalidades = (ad) => porFinalidad(ad).length > 1;
+const vigencia = (gr, creado) => `Del ${fecha(gr.validFrom || creado)} al ${fecha(gr.validTo)} · ${gr.frecuencia}`;
+// Un bloque por finalidad: texto literal, permisos (y productos, si ya hay identifier), vigencia y frecuencia.
+function bloquesFinalidad(ad, { titulo = 'Finalidad', creado, conProductos = false } = {}) {
+  return porFinalidad(ad).map((gr, i) => bloque(`${titulo} ${i + 1} · ${gr.purpose.code}`, `
+    <p class="literal">${gr.purpose.detail}</p>
+    ${permisos(gr.objetos.map((o) => `${TYPES[o.type].nombre}: ${o.actions.map((a) => minus(etiquetaAction(o.type, a))).join(', ')}${conProductos && o.identifier?.length ? ` · ${productosCortos(o.identifier)}` : ''}`))}
+    <p class="dim">${vigencia(gr, creado)}</p>`)).join('');
+}
+const textoFinalidades = (ad) => [...new Set(ad.map((o) => FINALIDADES[o.purpose.code]?.texto).filter(Boolean))].join(' · ');
 
 // Productos de la entidad elegida y del titular (persona o empresa); con ids, solo esos.
 function productosDe(ctx, type, ids) {
@@ -177,16 +204,18 @@ const pasoCancelado = {
 function fichaERD(ctx, { arriba = '', pie = '', extra = '', nuevos = [] } = {}) {
   const g = grantDe(ctx);
   const ad = ctx.consulta?.authorization_details || g.ad;
-  const desde = new Date(ad[0].validFrom || g.creado).getTime();
+  const desde = Math.min(...ad.map((o) => new Date(o.validFrom || g.creado).getTime()));
   const hasta = new Date(g.validTo).getTime();
   const avance = Math.min(100, Math.max(2, ((reloj.ahora() - desde) / (hasta - desde)) * 100));
   const estado = tagEstado(g.estado);
-  const lineas = ad.flatMap((o) => o.identifier.map((id) => `${descProducto(producto(id))} · ${o.actions.map((a) => [minus(etiquetaAction(o.type, a)), nuevos.includes(a)]).map(([t, n]) => (n ? `<strong>${t}</strong>` : t)).join(', ')}`));
+  const codigo = (o) => (variasFinalidades(ad) ? ` (${o.purpose.code})` : '');
+  const lineas = ad.flatMap((o) => o.identifier.map((id) => `${descProducto(producto(id))}${codigo(o)} · ${o.actions.map((a) => [minus(etiquetaAction(o.type, a)), nuevos.includes(a)]).map(([t, n]) => (n ? `<strong>${t}</strong>` : t)).join(', ')}`));
   return movil({
     titulo: B(ctx), sub: estado,
     cuerpo: `${arriba}
       <div class="bloque-m barra-vigencia"><h3>Vigencia</h3><div class="progreso"><span style="width:${avance}%"></span></div><div class="linea"><span>${fecha(desde)}</span><span>${fecha(hasta)}</span></div></div>
       ${bloque('Compartes', permisos(lineas))}
+      ${variasFinalidades(ad) ? bloquesFinalidad(ad, { creado: g.creado }) : ''}
       <p class="dim">Consentimiento · ref. ${refCorta(g.id)}</p>`,
     pie, extra
   });
@@ -357,7 +386,7 @@ const pasoListaBanca = (siguiente, alPulsar) => ({
       const tag = tagEstado(estadoGrant(g));
       // Con varios de la misma app, los productos y el titular los distinguen.
       const ids = g.ad.flatMap((o) => o.identifier);
-      return fila({ ico: 'documento', t: `${g.erd}${deEmpresa(g) ? ` · ${PERFIL.empresa}` : ''}`, s: `${tag} · hasta ${fecha(g.validTo)}<br>${FINALIDADES[g.ad[0].purpose.code]?.texto || ''}<br>${productosCortos(ids)} · ref. ${refCorta(g.id)}`, accion: 'ver', arg: g.id });
+      return fila({ ico: 'documento', t: `${g.erd}${deEmpresa(g) ? ` · ${PERFIL.empresa}` : ''}`, s: `${tag} · hasta ${fecha(g.validTo)}<br>${textoFinalidades(g.ad)}<br>${productosCortos([...new Set(ids)])} · ref. ${refCorta(g.id)}`, accion: 'ver', arg: g.id });
     }).join('')}</div>`
   }),
   acciones: {
@@ -382,10 +411,10 @@ function pantallaDetalleBanca(ctx, { pie = '', extra = '' } = {}) {
   const fin = est !== 'Authorised' ? g.historial.at(-1) : null;
   return movil({
     app: 'epd', titulo: g.erd, sub: `${tagEstado(est)}${deEmpresa(g) ? ` · ${PERFIL.empresa}` : ''}`,
-    cuerpo: `${bloque('Finalidad', `<p class="literal">${g.ad[0].purpose.detail}</p>`)}
+    cuerpo: `${variasFinalidades(g.ad) ? bloquesFinalidad(g.ad, { creado: g.creado, conProductos: true }) : `${bloque('Finalidad', `<p class="literal">${g.ad[0].purpose.detail}</p>`)}
       ${bloque('Accede a', permisos(resumenAD(g.ad)))}
       ${bloque('Productos', permisos(g.ad.flatMap((o) => o.identifier.map((id) => descProducto(producto(id))))))}
-      ${bloque('Vigencia', `<p>Del ${fecha(g.ad[0].validFrom || g.creado)} al ${fecha(g.validTo)}</p>`)}
+      ${bloque('Vigencia', `<p>Del ${fecha(g.ad[0].validFrom || g.creado)} al ${fecha(g.validTo)}</p>`)}`}
       <p class="dim">Consentimiento · ref. ${refCorta(g.id)}</p>
       ${fin ? aviso('', est === 'Revoked' ? 'candado' : 'reloj', est === 'Revoked' ? `Revocado el ${fecha(fin.hora)}` : `Expiró el ${fecha(fin.hora)}`, 'Ya no da acceso a tus datos. Se conserva como registro.') : ''}`,
     pie, extra
@@ -393,13 +422,15 @@ function pantallaDetalleBanca(ctx, { pie = '', extra = '' } = {}) {
 }
 
 // ---------- 1 · Alta del consentimiento ----------
+const selectorProductos = (ctx, type) => `<div class="lista-m">${productosDe(ctx, type).map((p) => fila({ ico: type === CUENTAS ? 'cuenta' : 'tarjeta', t: descProducto(p), s: p.saldo !== undefined ? soles(p.saldo) : `Línea ${soles(p.linea)}`, accion: 'alternar', arg: p.id, fin: casilla(ctx.seleccion.has(p.id)), marcado: ctx.seleccion.has(p.id) })).join('')}</div>`;
+
 const EMPRESA = 'Comercial Lima SAC (ficticia)';
 const esEmpresa = (ctx) => !!ctx.m.opciones.conjunta;
 
 const pasosAlta = {
   inicio: {
     titulo: 'Inicio en la app de la ERD', quien: 'Usuario · ERD',
-    func: (ctx) => `${esEmpresa(ctx) ? `Lucía Ramos, apoderada de ${EMPRESA}, pide un préstamo para la empresa` : 'La usuaria pide un préstamo'} en Finanzia y elige la entidad donde tiene sus productos, entre las habilitadas en el Directorio: un banco, una caja municipal y una financiera. Cada una tiene su propio AS, sus productos y sus datos. Todavía no se ha enviado ningún mensaje.`,
+    func: (ctx) => `${esEmpresa(ctx) ? `Lucía Ramos, apoderada de ${EMPRESA}, pide un préstamo para la empresa` : `La usuaria pide un préstamo${ctx.m.opciones.finalidades === 2 ? ' y, además, que Finanzia le ayude a organizar sus gastos' : ''}`} en Finanzia y elige la entidad donde tiene sus productos, entre las habilitadas en el Directorio: un banco, una caja municipal y una financiera. Cada una tiene su propio AS, sus productos y sus datos. Todavía no se ha enviado ningún mensaje.`,
     alPulsar: 'Pulsa una entidad en el móvil. Finanzia consulta en el Directorio su estado y su rol, y en la metadata de su AS comprueba el issuer y los tipos de datos que publica (authorization_details_types_supported). «Siguiente» elige Banco Andino.',
     refs: ['Cap. 2.3', 'Cap. 2.4'], principal: 'elegir',
     pantalla: (ctx) => movil({
@@ -421,14 +452,14 @@ const pasosAlta = {
   },
   resumen: {
     titulo: (ctx) => `Resumen antes de ir a ${B(ctx)}`, quien: 'ERD → Directorio · ERD → AS (metadata)',
-    func: (ctx) => `Finanzia ha comprobado en el Directorio que ${B(ctx)} está habilitada como EPD y que el issuer de su metadata coincide.${epd(ctx.m).tipos.length === 1 ? ' Su AS solo publica el tipo de cuentas (no emite tarjetas), así que Finanzia solo pide cuentas.' : ''} Antes de redirigir, explica qué pedirá, para qué y hasta cuándo.`,
+    func: (ctx) => `Finanzia ha comprobado en el Directorio que ${B(ctx)} está habilitada como EPD y que el issuer de su metadata coincide.${epd(ctx.m).tipos.length === 1 ? ' Su AS solo publica el tipo de cuentas (no emite tarjetas), así que Finanzia solo pide cuentas.' : ''}${variasFinalidades(ctx.ad) ? ` Pide ${porFinalidad(ctx.ad).length} finalidades en una sola solicitud: cada objeto de authorization_details lleva su finalidad, sus permisos, su vigencia y su frecuencia.` : ''} Antes de redirigir, explica qué pedirá, para qué y hasta cuándo.`,
     alPulsar: (ctx) => `Finanzia envía por mTLS al AS de ${B(ctx)} la solicitud PAR firmada, con authorization_details (RAR) y sfa_user. Con la respuesta empiezan a contar los 90 s del request_uri.`,
     refs: ['Cap. 2.4', 'Cap. 7.1', 'Cap. 7.2'], principal: 'continuar',
     pantalla: (ctx) => movil({
       titulo: `Vas a continuar en ${B(ctx)}`, sub: esEmpresa(ctx) ? EMPRESA : '',
-      cuerpo: `${bloque('Qué datos', permisos(resumenAD(ctx.ad)))}
+      cuerpo: `${variasFinalidades(ctx.ad) ? bloquesFinalidad(ctx.ad, { titulo: 'Para qué' }) : `${bloque('Qué datos', permisos(resumenAD(ctx.ad)))}
         ${bloque('Para qué', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}
-        ${bloque('Hasta cuándo', `<p>Del ${fecha(ctx.ad[0].validFrom)} al ${fecha(ctx.ad[0].validTo)} · cada semana</p>`)}
+        ${bloque('Hasta cuándo', `<p>Del ${fecha(ctx.ad[0].validFrom)} al ${fecha(ctx.ad[0].validTo)} · ${frecuencia(ctx.ad[0])}</p>`)}`}
         ${bloque('Quién debe entrar', esEmpresa(ctx) ? '<p>Lucía Ramos, apoderada · DNI ••••8912</p><p class="dim">${B(ctx)} puede pedir la firma de otros apoderados.</p>' : '<p>DNI ••••8912</p>')}`,
       pie: btn(`Continuar en ${B(ctx)}`, 'continuar', { ico: 'flecha' })
     }),
@@ -453,10 +484,13 @@ const pasosAlta = {
     pantalla: (ctx) => movil({
       app: 'epd', titulo: 'Finanzia (ficticia) solicita acceso', sub: esEmpresa(ctx) ? `Productos de ${EMPRESA}` : '',
       cuerpo: `${esEmpresa(ctx) ? aviso('warn', 'usuarios', 'Requiere varias firmas', 'Según los poderes registrados, esta autorización necesita 2 de 3 apoderados.') : ''}
-        ${bloque('Finalidad', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}
-        ${ctx.ad.map((o) => bloque(`${TYPES[o.type].nombre} · ${o.actions.map((a) => minus(etiquetaAction(o.type, a))).join(', ')}`,
-          `<div class="lista-m">${productosDe(ctx, o.type).map((p) => fila({ ico: o.type === CUENTAS ? 'cuenta' : 'tarjeta', t: descProducto(p), s: p.saldo !== undefined ? soles(p.saldo) : `Línea ${soles(p.linea)}`, accion: 'alternar', arg: p.id, fin: casilla(ctx.seleccion.has(p.id)), marcado: ctx.seleccion.has(p.id) })).join('')}</div>`)).join('')}
-        ${bloque('Vigencia', `<p>${fecha(ctx.ad[0].validFrom)} – ${fecha(ctx.ad[0].validTo)} · semanal</p>`)}`,
+        ${variasFinalidades(ctx.ad)
+    ? `${bloquesFinalidad(ctx.ad)}
+        ${[...new Set(ctx.ad.map((o) => o.type))].map((t) => bloque(`Productos · ${TYPES[t].nombre}`, selectorProductos(ctx, t))).join('')}
+        ${aviso('', 'info', '', 'Los productos marcados se comparten con cada finalidad que pide ese tipo de datos.')}`
+    : `${bloque('Finalidad', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}
+        ${ctx.ad.map((o) => bloque(`${TYPES[o.type].nombre} · ${o.actions.map((a) => minus(etiquetaAction(o.type, a))).join(', ')}`, selectorProductos(ctx, o.type))).join('')}
+        ${bloque('Vigencia', `<p>${fecha(ctx.ad[0].validFrom)} – ${fecha(ctx.ad[0].validTo)} · ${frecuencia(ctx.ad[0])}</p>`)}`}`,
       pie: `${btn('Autorizar', 'autorizar', { deshabilitado: !ctx.seleccion.size })}${btn('Rechazar', 'rechazar', { tipo: 'ghost' })}`
     }),
     acciones: {
@@ -471,7 +505,7 @@ const pasosAlta = {
   },
   resultado: {
     titulo: 'Vuelta a Finanzia y primer uso', quien: 'AS → ERD (JARM) · ERD → AS (token) · ERD → RS (APIs)',
-    func: (ctx) => `${B(ctx)} creó el grant y respondió por JARM. Finanzia validó la firma, iss, aud, exp y state; canjeó el código con PKCE, validó el ID Token (acr y amr) y llamó a las APIs. En cada llamada, el RS comprobó la firma HTTP, la introspección, el certificado (cnf) y que el recurso estuviera consentido. Todas las respuestas de ${B(ctx)} iban firmadas y Finanzia verificó cada firma antes de usar los datos.`,
+    func: (ctx) => `${B(ctx)} creó el grant y respondió por JARM. Finanzia validó la firma, iss, aud, exp y state; canjeó el código con PKCE, validó el ID Token (acr y amr) y llamó a las APIs. En cada llamada, el RS comprobó la firma HTTP, la introspección, el certificado (cnf) y que el recurso estuviera consentido. Todas las respuestas de ${B(ctx)} iban firmadas y Finanzia verificó cada firma antes de usar los datos.${variasFinalidades(ctx.ad) ? ` El grant tiene ${porFinalidad(ctx.ad).length} finalidades, cada una con su vigencia: vence el ${fecha(grantDe(ctx)?.validTo)}, con la más larga, y el RS comprueba en cada llamada la ventana del objeto que la cubre (Cap. 8.2).` : ''}`,
     refs: ['Cap. 4.2', 'Cap. 6.2', 'Cap. 7.1.1', 'Cap. 8.4'],
     pantalla: (ctx) => {
       const saldo = ctx.datos.cuentas.reduce((s, c) => s + c.saldo, 0);
@@ -646,10 +680,10 @@ const pasosConjunta = {
         app: 'epd', titulo: 'Firma pendiente', sub: EMPRESA,
         cuerpo: `${bloque('Solicitado por', `<p>Lucía Ramos · firmó a las ${hora(lucia.hora)}</p>`)}
           ${bloque('Entidad', '<p>Finanzia (ficticia)</p>')}
-          ${bloque('Finalidad', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}
-          ${bloque('Qué datos', permisos(resumenAD(ctx.ad)))}
+          ${variasFinalidades(ctx.ad) ? bloquesFinalidad(ctx.ad) : `${bloque('Finalidad', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}
+          ${bloque('Qué datos', permisos(resumenAD(ctx.ad)))}`}
           ${bloque('Productos', permisos(s.identificadores.map((id) => descProducto(producto(id)))))}
-          ${bloque('Vigencia', `<p>${fecha(ctx.ad[0].validFrom)} – ${fecha(ctx.ad[0].validTo)} · semanal</p>`)}
+          ${variasFinalidades(ctx.ad) ? '' : bloque('Vigencia', `<p>${fecha(ctx.ad[0].validFrom)} – ${fecha(ctx.ad[0].validTo)} · ${frecuencia(ctx.ad[0])}</p>`)}
           ${aviso('', 'firma', '', `Con tu firma se completan ${REGLA_FIRMAS.requeridas} de ${REGLA_FIRMAS.requeridas}.`)}`,
         pie: `${btn('Firmar', 'firmar', { ico: 'firma' })}${btn('Rechazar', 'rechazar', { tipo: 'ghost' })}`
       });
@@ -687,7 +721,7 @@ const pasosAmpliar = {
     refs: ['Cap. 8.5', 'Cap. 8.9'], principal: 'continuar',
     pantalla: (ctx) => movil({
       titulo: 'Añadir un dato más',
-      cuerpo: `${bloque('Ya compartes', permisos(ctx.ad[0].actions.map((a) => etiquetaAction(CUENTAS, a))))}
+      cuerpo: `${bloque(variasFinalidades(ctx.ad) ? `Ya compartes para ${ctx.ad[0].purpose.code}` : 'Ya compartes', permisos(ctx.ad[0].actions.map((a) => etiquetaAction(CUENTAS, a))))}
         ${bloque('Nuevo', permisos([[etiquetaAction(CUENTAS, NUEVA), 'nuevo']]))}
         ${aviso('', 'info', '', `Misma finalidad y misma vigencia. ${B(ctx)} te pedirá confirmar de nuevo.`)}`,
       pie: btn(`Confirmar en ${B(ctx)}`, 'continuar', { ico: 'flecha' })
@@ -1028,6 +1062,15 @@ export const FLUJOS = [
     resumen: 'La usuaria conecta su banco, caja o financiera: solicitud PAR firmada, autenticación reforzada, consentimiento, canje del código y primer uso de las APIs.',
     refs: ['Cap. 5', 'Cap. 7', 'Cap. 8.4'],
     escenarios: ['normal', 'uri-caducado', 'uri-reutilizado', 'dni-distinto', 'fuera-rol', 'vigencia-excesiva', 'pkce-erroneo', 'codigo-caducado', 'cert-distinto', 'sin-firma-http'],
+    inicio: 'inicio', camino: ['inicio', 'resumen', 'redireccion', 'sca', 'consentimiento', 'resultado'],
+    preparar: async (ctx) => { ctx.ad = E.adAlta(ctx); },
+    pasos: pasosAlta
+  },
+  {
+    id: 'dos-finalidades', grupo: 'alta', nombre: 'Alta con dos finalidades', sub: 'RAR con varios objetos · finalidad y vigencia por objeto', opciones: { finalidades: 2 },
+    resumen: 'Finanzia pide en una sola solicitud dos finalidades, cada una con sus datos, su vigencia y su frecuencia; el grant vence con la más larga.',
+    refs: ['Cap. 7.1', 'Cap. 7.2', 'Cap. 8.2'],
+    escenarios: ['normal', 'vigencia-objeto'],
     inicio: 'inicio', camino: ['inicio', 'resumen', 'redireccion', 'sca', 'consentimiento', 'resultado'],
     preparar: async (ctx) => { ctx.ad = E.adAlta(ctx); },
     pasos: pasosAlta
