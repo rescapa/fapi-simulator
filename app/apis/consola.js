@@ -25,7 +25,50 @@ const st = {
 const ep = (id = st.sel) => ENDPOINTS.find((e) => e.id === id);
 const variables = () => ({ ...entorno(st.entidad), ...st.vars });
 const met = (m) => `<span class="c-met c-${m.toLowerCase()}">${m}</span>`;
-const json = (v) => escapar(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+const json = (v) => resaltarJSON(v);
+
+// ---------- Resaltado de sintaxis (colores --code-* de la guía) ----------
+function resaltarJSON(v) {
+  const t = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+  if (typeof v === 'string' && !/^\s*[[{]/.test(v)) return escapar(t);
+  return escapar(t).replace(/(&quot;(?:[^&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g,
+    (m, cadena, dosPuntos, literal) => (cadena
+      ? (dosPuntos ? `<span class="j-k">${cadena}</span>${dosPuntos}` : `<span class="j-s">${cadena}</span>`)
+      : `<span class="${literal ? 'j-b' : 'j-n'}">${m}</span>`));
+}
+
+function valorYAML(resto) {
+  const v = resto.trim();
+  const sp = resto.slice(0, resto.length - resto.trimStart().length);
+  if (!v) return escapar(resto);
+  if (/^"/.test(v)) return `${sp}<span class="y-s">${escapar(v)}</span>`;
+  if (/^(-?\d+(\.\d+)?|true|false|null)$/.test(v)) return `${sp}<span class="y-v">${escapar(v)}</span>`;
+  if (['|', '[]', '{}'].includes(v)) return `${sp}<span class="y-p">${escapar(v)}</span>`;
+  return `${sp}${escapar(v)}`;
+}
+
+// Como en editor.swagger.io: claves, cadenas, números y bloques de texto con su color; las líneas largas se ajustan.
+function resaltarYAML(yaml) {
+  let bloque = -1;
+  return yaml.replace(/\n$/, '').split('\n').map((l, i) => {
+    const sangria = l.length - l.trimStart().length;
+    let html;
+    if (bloque >= 0 && (l.trim() === '' || sangria > bloque)) html = `<span class="y-s">${escapar(l)}</span>`;
+    else {
+      bloque = -1;
+      const m = /^(\s*)(- )?("[^"]*"|[^\s:#"][^:]*?):(?=\s|$)(.*)$/.exec(l);
+      if (m) {
+        const [, sp, guion = '', k, resto] = m;
+        if (resto.trim() === '|') bloque = sangria + guion.length;
+        html = `${sp}${guion ? '<span class="y-p">- </span>' : ''}<span class="y-k">${escapar(k)}</span>:${valorYAML(resto)}`;
+      } else {
+        const g = /^(\s*)- (.*)$/.exec(l);
+        html = g ? `${g[1]}<span class="y-p">- </span>${valorYAML(g[2])}` : escapar(l);
+      }
+    }
+    return `<span class="y-l"><span class="y-n">${i + 1}</span><span class="y-c">${html}</span></span>`;
+  }).join('');
+}
 
 // Edición de cada petición (URL, cuerpo, autorización, firma y certificado), con sus valores por defecto.
 function edicion(e = ep()) {
@@ -282,7 +325,7 @@ function arbol() {
   const f = st.filtro.toLowerCase();
   return `<nav class="c-arbol" aria-label="Colección">
     <div class="c-arbol-cab"><strong>Colección SFA · FAPI 2.0</strong><span class="p-dim">${ENDPOINTS.length} peticiones</span></div>
-    <label class="c-buscar">${icono('buscar')}<input id="filtro" type="search" placeholder="Filtrar peticiones" value="${escapar(st.filtro)}" aria-label="Filtrar peticiones"></label>
+    <label class="c-buscar">${icono('buscar')}<input id="filtro" type="search" size="1" placeholder="Filtrar peticiones" value="${escapar(st.filtro)}" aria-label="Filtrar peticiones"></label>
     ${CARPETAS.map((c) => {
       const items = ENDPOINTS.filter((e) => e.carpeta === c && (!f || `${e.nombre} ${e.url}`.toLowerCase().includes(f)));
       if (!items.length) return '';
@@ -314,7 +357,7 @@ function panelPeticion() {
   const e = ep();
   const ed = edicion(e);
   const v = variables();
-  const tabs = [['cuerpo', e.cuerpo ? (e.cuerpo === 'request' ? 'Request object' : 'Cuerpo') : null], ['cabeceras', 'Cabeceras'], ['seguridad', 'Firma y mTLS'], ['info', 'Descripción']].filter(([, t]) => t);
+  const tabs = [['cuerpo', e.cuerpo ? (e.cuerpo === 'request' ? 'Request object' : 'Cuerpo') : null], ['cabeceras', 'Cabeceras'], ['seguridad', 'Firma y mTLS']].filter(([, t]) => t);
   if (!tabs.some(([k]) => k === st.tab)) st.tab = tabs[0][0];
   let contenido = '';
   if (st.tab === 'cuerpo') {
@@ -333,8 +376,6 @@ function panelPeticion() {
         <select id="certificado" ${e.mtls ? '' : 'disabled'}><option value="ligado" ${ed.certificado === 'ligado' ? 'selected' : ''}>Finanzia · ligado a los tokens</option><option value="otro" ${ed.certificado === 'otro' ? 'selected' : ''}>Finanzia · otro certificado habilitado</option></select></label>
       <p class="p-dim c-ayuda">mTLS simulado: el AS y el RS comparan la huella SHA-256 del certificado con el Directorio y con el cnf del token. Desactiva la firma o cambia el certificado para ver los rechazos (401 invalid_signature, 401 invalid_token).</p>
     </div>`;
-  } else {
-    contenido = `<p class="c-desc">${escapar(e.descripcion)}</p><p class="p-dim">${e.mtls ? 'Va por la conexión mTLS. ' : 'Endpoint público. '}${e.firma ? 'Lleva firma HTTP. ' : ''}${e.bearer ? 'Necesita un access token con el scope correspondiente.' : ''}</p>`;
   }
   return `<div class="c-peticion">${met(e.metodo)}<input id="url" class="c-url" value="${escapar(ed.url)}" spellcheck="false" aria-label="URL"><button type="button" class="btn btn-primary btn-sm" data-accion="enviar" ${st.ocupado || !st.m ? 'disabled' : ''}>${st.ocupado ? 'Enviando…' : 'Enviar'}</button></div>
     <p class="c-resuelta">${escapar(resolver(ed.url, v))}</p>
@@ -344,7 +385,11 @@ function panelPeticion() {
 
 function panelRespuesta() {
   const r = st.resp;
-  if (!r) return `<div class="c-respuesta c-vacia"><p>${icono('info')}Elige una petición y pulsa «Enviar». Un recorrido completo: Solicitud PAR → Autorización → Canje del código → APIs o Grant Management.</p></div>`;
+  if (!r) {
+    const pasos = [['as-par', 'Solicitud PAR'], ['as-authorize', 'Autorización'], ['as-token-code', 'Canje del código'], ['rs-ReadAccountList', 'Listado de cuentas'], ['gm-listado', 'Listado de grants']];
+    return `<div class="c-respuesta c-vacia"><p>${icono('info')}Pulsa «Enviar» (o Ctrl + Intro). Para un recorrido completo, sigue este orden: cada respuesta deja en las variables lo que necesita la siguiente.</p>
+      <ol class="c-sugerido">${pasos.map(([id, t], i) => `<li><button type="button" class="c-paso ${id === st.sel ? 'activo' : ''}" data-sel="${id}"><span>${i + 1}</span>${t}</button></li>`).join('')}</ol></div>`;
+  }
   if (r.aviso) return `<div class="c-respuesta c-vacia"><p>${icono('alerta')}${escapar(r.aviso)}</p></div>`;
   const ok = r.estado >= 200 && r.estado < 400;
   const total = r.comprobaciones.reduce((n, g) => n + g.lista.length, 0);
@@ -352,7 +397,7 @@ function panelRespuesta() {
   const tabs = [['cuerpo', 'Cuerpo'], ['cabeceras', `Cabeceras (${Object.keys(r.cabeceras || {}).length})`], ['peticion', 'Petición enviada'], ['comprobaciones', `Comprobaciones de la norma (${total})`]];
   let contenido;
   if (st.tabResp === 'cabeceras') contenido = `<table class="c-tabla"><tbody>${Object.entries(r.cabeceras || {}).map(([k, val]) => `<tr><td>${escapar(k)}</td><td><code>${escapar(val)}</code></td></tr>`).join('') || '<tr><td>Sin cabeceras</td></tr>'}</tbody></table>`;
-  else if (st.tabResp === 'peticion') contenido = `<pre class="c-codigo">${escapar(`${r.peticion.metodo} ${r.peticion.url}`)}\n${Object.entries(r.peticion.cabeceras || {}).map(([k, val]) => `${escapar(k)}: ${escapar(val)}`).join('\n')}${r.peticion.cuerpo ? `\n\n${escapar(r.peticion.cuerpo)}` : ''}</pre>${r.jwt ? `<p class="p-rotulo">${escapar(r.jwt.etiqueta)}</p><pre class="c-codigo">${json(r.jwt.contenido)}</pre>` : ''}`;
+  else if (st.tabResp === 'peticion') contenido = `<pre class="c-codigo"><span class="j-k">${escapar(`${r.peticion.metodo} ${r.peticion.url}`)}</span>\n${Object.entries(r.peticion.cabeceras || {}).map(([k, val]) => `<span class="j-b">${escapar(k)}</span>: ${escapar(val)}`).join('\n')}${r.peticion.cuerpo ? `\n\n${escapar(r.peticion.cuerpo)}` : ''}</pre>${r.jwt ? `<p class="p-rotulo">${escapar(r.jwt.etiqueta)}</p><pre class="c-codigo">${json(r.jwt.contenido)}</pre>` : ''}`;
   else if (st.tabResp === 'comprobaciones') contenido = r.comprobaciones.length ? r.comprobaciones.map((g) => `<p class="p-rotulo">${escapar(g.titulo)}</p><ul class="c-checks">${g.lista.map((x) => `<li class="${x.ok ? '' : 'mal'}">${icono(x.ok ? 'check' : 'x')}<span>${escapar(x.texto)}</span><em>${escapar(x.ref)}</em></li>`).join('')}</ul>`).join('') : '<p class="p-dim">Este endpoint no registra comprobaciones.</p>';
   else contenido = `<pre class="c-codigo">${r.cuerpo === '' || r.cuerpo === undefined ? '<span class="p-dim">(sin cuerpo)</span>' : json(r.cuerpo)}</pre>${r.nota ? `<p class="c-nota">${icono('info')}${escapar(r.nota)}</p>` : ''}`;
   return `<div class="c-respuesta">
@@ -369,9 +414,20 @@ function panelVariables() {
   return `<div class="c-variables"><span class="p-rotulo">Variables</span>${v.length ? v.map(([k, x]) => `<span class="c-var" title="${escapar(x)}"><code>{{${k}}}</code>${escapar(String(x).slice(0, 28))}${String(x).length > 28 ? '…' : ''}</span>`).join('') : '<span class="p-dim">Se rellenan con las respuestas (request_uri, code, access_token, grant_id…).</span>'}</div>`;
 }
 
+function selectorMovil() {
+  return `<label class="c-selector">Petición <select id="selector">${CARPETAS.map((c) => `<optgroup label="${escapar(c)}">${ENDPOINTS.filter((e) => e.carpeta === c).map((e) => `<option value="${e.id}" ${e.id === st.sel ? 'selected' : ''}>${e.metodo} · ${escapar(e.nombre)}</option>`).join('')}</optgroup>`).join('')}</select></label>`;
+}
+
 function vistaColeccion() {
+  const e = ep();
+  const rasgos = [e.mtls ? ['candado', 'mTLS'] : ['ojo', 'Público'], e.firma ? ['firma', 'Firma HTTP'] : null, e.bearer ? ['llave', 'Access token'] : null, e.op === 'authorize' ? ['movil', 'Navegador de la usuaria'] : null].filter(Boolean);
   return `<div class="c-consola">${arbol()}<section class="c-trabajo" aria-label="Petición">
-    <h2 class="c-titulo">${escapar(ep().nombre)} <span class="p-dim">${escapar(ep().carpeta)}</span></h2>
+    ${selectorMovil()}
+    <div class="c-cab-peticion">
+      <h2 class="c-titulo">${escapar(e.nombre)} <span class="p-dim">${escapar(e.carpeta)}</span></h2>
+      <p class="c-desc">${escapar(e.descripcion)}</p>
+      <div class="c-rasgos">${rasgos.map(([ico, t]) => `<span class="c-chip">${icono(ico)}${t}</span>`).join('')}</div>
+    </div>
     ${panelPeticion()}${panelRespuesta()}${panelVariables()}</section></div>`;
 }
 
@@ -383,7 +439,7 @@ function vistaEspecificaciones() {
       <button type="button" class="btn btn-secondary btn-sm" data-descargar="yaml">${icono('copiar')}Descargar YAML</button>
     </div>
     <div class="c-editor">
-      <div class="c-yaml" aria-label="Especificación (YAML, solo lectura)"><pre>${s.yaml.split('\n').map((l, i) => `<span class="y-n">${i + 1}</span>${escapar(l)}`).join('\n')}</pre></div>
+      <div class="c-yaml" aria-label="Especificación (YAML, solo lectura)"><div class="c-yaml-cab"><span>${escapar(s.archivo)}</span><span>solo lectura</span></div><pre>${resaltarYAML(s.yaml)}</pre></div>
       <div class="c-swagger"><p class="c-nota">${icono('info')}Para invocar los endpoints usa la pestaña Colección: firma las peticiones y simula el mTLS, que desde aquí no es posible.</p><div id="swagger"></div></div>
     </div>`;
 }
@@ -449,6 +505,7 @@ document.addEventListener('change', async (ev) => {
   if (ev.target.id === 'certificado') ed.certificado = ev.target.value;
   if (ev.target.id === 'entidad') await nuevaSesion(ev.target.value);
   if (ev.target.id === 'api') { st.api = ev.target.value; pintar(); }
+  if (ev.target.id === 'selector') { st.sel = ev.target.value; st.resp = null; pintar(); }
 });
 document.addEventListener('keydown', (ev) => {
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter' && st.vista === 'coleccion' && !st.ocupado) enviar();
