@@ -365,21 +365,36 @@ const segOrigen = (n) => `<div class="seg" role="radiogroup" aria-label="Consent
   <button type="button" role="radio" aria-checked="${estado.origen === 'mios'}" data-origen="mios">Los míos (${n})</button>
 </div>`;
 
+// Demo: en la portada solo se ofrece «Dar un consentimiento»; los demás grupos se muestran pendientes y
+// deshabilitados (siguen disponibles desde la barra y por enlace). Para revertir, deja la lista vacía.
+const GRUPOS_PENDIENTES = ['erd', 'epd'];
+const grupoPendiente = (grupo) => GRUPOS_PENDIENTES.includes(grupo);
+const TAG_PENDIENTE = '<span class="tag-pendiente">Pendiente</span>';
+
 function renderPortada() {
   const cartera = leerCartera();
   const errores = (f) => f.escenarios.length - 1;
-  const columna = (g) => `<section class="columna" aria-labelledby="g-${g.id}">
-      <div class="columna-cab"><span class="columna-icono">${icono(g.icono)}</span><div><h2 id="g-${g.id}">${escapar(g.nombre)}</h2><p>${escapar(g.texto)}</p></div></div>
-      ${g.id === 'alta' ? '<p class="columna-nota">La entidad (banco, caja o financiera) se elige en el primer paso.</p>' : `<div class="columna-partida"><span>Partir de</span>${segOrigen(cartera.length)}</div>`}
-      <ul class="filas">${FLUJOS.filter((f) => f.grupo === g.id).map((f) => `<li><button type="button" class="fila-opcion" data-ir="${f.id}">
+  const fila = (f) => (grupoPendiente(f.grupo)
+    ? `<li><button type="button" class="fila-opcion" disabled>
+        <span class="fila-texto"><strong>${escapar(f.nombre)}</strong><span>${escapar(f.resumen)}</span></span>${TAG_PENDIENTE}
+      </button></li>`
+    : `<li><button type="button" class="fila-opcion" data-ir="${f.id}">
         <span class="fila-texto"><strong>${escapar(f.nombre)}</strong><span>${escapar(f.resumen)}</span></span>
         ${errores(f) ? `<span class="tag-errores">${errores(f)} ${errores(f) === 1 ? 'error' : 'errores'}</span>` : ''}${icono('derecha')}
-      </button></li>`).join('')}</ul>
+      </button></li>`);
+  const columna = (g) => `<section class="columna${grupoPendiente(g.id) ? ' pendiente' : ''}" aria-labelledby="g-${g.id}">
+      <div class="columna-cab"><span class="columna-icono">${icono(g.icono)}</span><div><h2 id="g-${g.id}">${escapar(g.nombre)}${grupoPendiente(g.id) ? ` ${TAG_PENDIENTE}` : ''}</h2><p>${escapar(g.texto)}</p></div></div>
+      ${grupoPendiente(g.id) ? '<p class="columna-nota">Disponible próximamente.</p>'
+    : g.id === 'alta' ? '<p class="columna-nota">La entidad (banco, caja o financiera) se elige en el primer paso.</p>' : `<div class="columna-partida"><span>Partir de</span>${segOrigen(cartera.length)}</div>`}
+      <ul class="filas">${FLUJOS.filter((f) => f.grupo === g.id).map(fila).join('')}</ul>
     </section>`;
   const total = Object.keys(ESCENARIOS).length - 1;
   const grupos = CONTROLES.map((c) => `<div class="errores-grupo"><p class="rotulo-barra">${escapar(c.nombre)}</p>${c.escenarios.map((id) => {
     const e = ESCENARIOS[id];
-    return `<button type="button" class="escenario-ir" data-escenario-ir="${id}"><strong>${escapar(e.nombre)}</strong><span>${escapar(FLUJOS.find((f) => f.id === e.flujo)?.nombre || '')} · ${escapar(e.esperado)}</span></button>`;
+    const f = FLUJOS.find((x) => x.id === e.flujo);
+    return grupoPendiente(f?.grupo)
+      ? `<button type="button" class="escenario-ir" disabled><strong>${escapar(e.nombre)} ${TAG_PENDIENTE}</strong><span>${escapar(f?.nombre || '')} · ${escapar(e.esperado)}</span></button>`
+      : `<button type="button" class="escenario-ir" data-escenario-ir="${id}"><strong>${escapar(e.nombre)}</strong><span>${escapar(f?.nombre || '')} · ${escapar(e.esperado)}</span></button>`;
   }).join('')}</div>`).join('');
   $('#portada').innerHTML = `<section class="hero">
       <p class="rotulo-barra">Sistema de Finanzas Abiertas del Perú · Perfil de seguridad FAPI 2.0</p>
