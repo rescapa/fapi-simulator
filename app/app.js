@@ -6,7 +6,7 @@ import { estadoGrant } from '../core/sfa.js';
 import { escapar, hora, duracion, fecha } from '../core/util.js';
 import { FLUJOS, ESCENARIOS, GRUPOS, CONTROLES, ALIAS } from './flujos.js';
 import { ANTIGUEDAD_DIAS } from '../core/erd.js';
-import { Simulacion } from './motor.js';
+import { Simulacion, textoDe } from './motor.js';
 import { nube, conectar, preferirModo, modoPreferido, escucharMundo, importarEntradas } from '../core/nube.js';
 import { refrescar, leerCartera, guardarEnCartera, vaciarCartera } from '../core/banco.js';
 import { epd } from '../core/sfa.js';
@@ -265,12 +265,12 @@ function renderPaso() {
   pintarCarriles(entidad.nombre);
   const p = sim.paso;
   const pos = sim.posicion();
-  const alPulsar = typeof p.alPulsar === 'function' ? p.alPulsar(sim.ctx) : p.alPulsar;
+  const alPulsar = textoDe(p.alPulsar, sim.ctx);
   $('#paso-info').innerHTML = `
     <p class="pos">${pos.actual ? `Paso ${pos.actual} de ${pos.total}` : sim.tieneAccion('remoto') ? 'Esperando a otro dispositivo' : 'Fin del recorrido'}</p>
-    <p class="quien">${escapar(p.quien)}</p>
-    <h2>${escapar(p.titulo)}</h2>
-    <p class="func">${escapar(typeof p.func === 'function' ? p.func(sim.ctx) : p.func)}</p>
+    <p class="quien">${escapar(textoDe(p.quien, sim.ctx))}</p>
+    <h2>${escapar(textoDe(p.titulo, sim.ctx))}</h2>
+    <p class="func">${escapar(textoDe(p.func, sim.ctx))}</p>
     ${alPulsar ? `<div class="al-pulsar"><p class="etiqueta-paso">${icono('derecha')}Al continuar</p><p>${escapar(alPulsar)}</p></div>` : ''}
     <div class="refs">${(p.refs || []).map((r) => `<span class="chip neutral">${escapar(r)}</span>`).join('')}</div>`;
   $('#movil').innerHTML = htmlMoviles(sim);
@@ -350,7 +350,7 @@ function htmlMios(cartera) {
     <span class="mios-rotulo">${icono('documento')}Tus consentimientos</span>
     ${cartera.length
       ? `<strong>${cartera.length}</strong><span class="dim">${escapar(porEntidad.map(([n, k]) => `${n} (${k})`).join(', '))}</span><button type="button" class="enlace" data-vaciar>Vaciar</button>`
-      : '<span class="dim">Ninguno todavía: se crean con un alta o una actuación conjunta</span>'}
+      : '<span class="dim">Ninguno todavía: se crean con un alta o una actuación conjunta.</span>'}
     <div class="confirmar-vaciar" data-vaciar-confirmar hidden>
       <p>¿Borrar los consentimientos que has creado? Los de ejemplo no cambian.</p>
       <button class="btn btn-sm btn-peligro" type="button" data-vaciar-si>Borrar</button>
@@ -369,7 +369,7 @@ function renderPortada() {
   const errores = (f) => f.escenarios.length - 1;
   const columna = (g) => `<section class="columna" aria-labelledby="g-${g.id}">
       <div class="columna-cab"><span class="columna-icono">${icono(g.icono)}</span><div><h2 id="g-${g.id}">${escapar(g.nombre)}</h2><p>${escapar(g.texto)}</p></div></div>
-      ${g.id === 'alta' ? '<p class="columna-nota">Banco, caja o financiera: se elige en el primer paso.</p>' : `<div class="columna-partida"><span>Partir de</span>${segOrigen(cartera.length)}</div>`}
+      ${g.id === 'alta' ? '<p class="columna-nota">La entidad (banco, caja o financiera) se elige en el primer paso.</p>' : `<div class="columna-partida"><span>Partir de</span>${segOrigen(cartera.length)}</div>`}
       <ul class="filas">${FLUJOS.filter((f) => f.grupo === g.id).map((f) => `<li><button type="button" class="fila-opcion" data-ir="${f.id}">
         <span class="fila-texto"><strong>${escapar(f.nombre)}</strong><span>${escapar(f.resumen)}</span></span>
         ${errores(f) ? `<span class="tag-errores">${errores(f)} ${errores(f) === 1 ? 'error' : 'errores'}</span>` : ''}${icono('derecha')}
@@ -383,7 +383,7 @@ function renderPortada() {
   $('#portada').innerHTML = `<section class="hero">
       <p class="rotulo-barra">Sistema de Finanzas Abiertas del Perú · Perfil de seguridad FAPI 2.0</p>
       <h1>Recorre cada flujo de consentimiento, paso a paso</h1>
-      <p class="hero-texto">PAR, RAR y Grant Management con un banco, una caja y una financiera ficticios. Verás a la vez el móvil de la usuaria y cada mensaje técnico, con su comprobación y su capítulo.</p>
+      <p class="hero-texto">Elige entre un banco, una caja y una financiera ficticios, cada uno con su propio servidor de autorización y sus datos, y recorre PAR, RAR y Grant Management viendo a la vez el móvil de la usuaria y cada mensaje técnico, con su comprobación y su capítulo. Los consentimientos que crees quedan guardados para consultarlos, ampliarlos o revocarlos después.</p>
       <ol class="como"><li><span>1</span>Elige una opción</li><li><span>2</span>Avanza con «Siguiente»</li><li><span>3</span>Pulsa un mensaje del diagrama para ver su detalle</li></ol>
       ${htmlMios(cartera)}
     </section>
@@ -589,11 +589,11 @@ function pintarModo() {
   const b = $('#modo-banco');
   b.hidden = false;
   b.classList.toggle('nube', nube.activa);
-  b.innerHTML = `${icono(nube.activa ? 'escudo' : 'movil')}<span>${nube.activa ? 'Banco en la nube' : 'Banco en este navegador'}</span>`;
+  b.innerHTML = `${icono(nube.activa ? 'escudo' : 'movil')}<span>${nube.activa ? 'Entidades en la nube' : 'Entidades en este navegador'}</span>`;
   document.querySelectorAll('[data-banco]').forEach((x) => x.setAttribute('aria-checked', String((x.dataset.banco === 'nube') === nube.activa)));
   b.title = nube.activa
-    ? 'El AS y el RS de las entidades se ejecutan en una Edge Function de Supabase, con su clave privada fuera del navegador. Pulsa para usar el modo local.'
-    : `Todo se ejecuta en este navegador${nube.motivo ? ` (${nube.motivo})` : ''}. Pulsa para usar el banco en la nube.`;
+    ? 'El AS y el RS de las tres entidades se ejecutan en una Edge Function de Supabase, con sus claves privadas fuera del navegador. Pulsa para ejecutarlo todo en este navegador.'
+    : `Todo se ejecuta en este navegador${nube.motivo ? ` (${nube.motivo})` : ''}. Pulsa para ejecutar las entidades en la nube.`;
 }
 
 $('#modo-banco').addEventListener('click', () => {

@@ -118,7 +118,7 @@ export async function solicitar(ctx, { accion, grantId, ad, scope }) {
 export function redirigir(ctx) {
   const url = `${epd(ctx.m).issuer}/authorize?client_id=${ERD.clientId}&request_uri=${encodeURIComponent(ctx.requestUri)}`;
   registro.añadir({
-    tipo: 'http', de: 'erd', a: 'usuario', titulo: 'Redirección del navegador al banco',
+    tipo: 'http', de: 'erd', a: 'usuario', titulo: `Redirección del navegador a ${epd(ctx.m).nombre}`,
     respuesta: { estado: 303, cabeceras: { Location: url }, cuerpo: '' },
     comprobaciones: [
       { texto: 'La URL solo lleva client_id y request_uri', ref: 'Cap. 5.3', ok: true },
@@ -267,8 +267,8 @@ export function iniciarSesionERD(ctx) {
     tipo: 'usuario', de: 'usuario', a: 'erd', titulo: 'Inicio de sesión en la app de Finanzia',
     detalle: { username: 'lucia.ramos@correo.pe (ficticio)', method: 'face' },
     comprobaciones: [
-      { texto: 'Acceso propio de la ERD: no forma parte del perfil FAPI ni se comunica al banco', ref: 'Cap. 1.1', ok: true },
-      { texto: 'Para consultar el grant no hace falta autenticar a la usuaria ante el banco', ref: 'Cap. 8.5', ok: true }
+      { texto: 'Acceso propio de la ERD: no forma parte del perfil FAPI ni se comunica a ninguna entidad', ref: 'Cap. 1.1', ok: true },
+      { texto: 'Para consultar el grant no hace falta que la usuaria se autentique ante la entidad', ref: 'Cap. 8.5', ok: true }
     ]
   });
 }

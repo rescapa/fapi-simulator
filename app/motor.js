@@ -4,6 +4,9 @@ import { reloj } from '../core/reloj.js';
 import { nuevoMundo } from '../core/banco.js';
 import { nuevoContexto } from '../core/erd.js';
 
+// Los textos de un paso pueden depender de la simulación (p. ej., el nombre de la entidad elegida).
+export const textoDe = (v, ctx) => (typeof v === 'function' ? v(ctx) : v);
+
 export class Simulacion {
   // origen de una opción de gestión: { modo: 'ejemplo' } o { modo: 'mios', cartera } (los creados en el simulador).
   constructor(flujo, escenario, origen = null) {
@@ -31,7 +34,7 @@ export class Simulacion {
 
   async entrar(id) {
     this.pasoId = id;
-    registro.paso(this.paso.titulo);
+    registro.paso(textoDe(this.paso.titulo, this.ctx));
     if (this.paso.entrar) await this.paso.entrar(this.ctx);
   }
 
@@ -41,12 +44,12 @@ export class Simulacion {
   async ejecutar(nombre, arg, remoto = false) {
     const desde = this.pasoId;
     const primera = registro.todas().length;
-    registro.paso(this.paso.titulo);
+    registro.paso(textoDe(this.paso.titulo, this.ctx));
     const siguiente = await this.paso.acciones[nombre](this.ctx, arg);
     this.historial.push({ nombre, arg, desde, hasta: siguiente || desde, remoto });
     if (siguiente && siguiente !== desde) {
       // Los mensajes de la transición pertenecen a la pantalla que producen.
-      const titulo = this.flujo.pasos[siguiente].titulo;
+      const titulo = textoDe(this.flujo.pasos[siguiente].titulo, this.ctx);
       registro.todas().slice(primera).forEach((e) => { e.paso = titulo; });
       await this.entrar(siguiente);
     }

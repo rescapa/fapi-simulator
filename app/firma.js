@@ -19,7 +19,7 @@ const descProducto = (p) => `${p.nombre} ${p.mascara}`;
 const fin = (ico, tipo, titulo, texto) => movil({ app: 'epd', titulo: 'Firma de apoderado', cuerpo: centro(ico, tipo, titulo, texto) });
 
 const PANTALLAS = {
-  cargando: () => '<div class="movil cargando"><p>Conectando con tu banco…</p></div>',
+  cargando: () => '<div class="movil cargando"><p>Conectando con la entidad…</p></div>',
   aviso: ({ vista }) => movil({
     app: 'bloqueo',
     cuerpo: `<div class="notificacion"><p class="notificacion-cab"><span class="punto"></span>${escapar(vista.entidad.nombre.toUpperCase())}<span class="hace">ahora</span></p>
@@ -106,7 +106,7 @@ async function iniciar() {
   }
   await conectar({ captcha: $('#captcha'), invitado: true });
   if (!nube.activa) {
-    Object.assign(estado, { paso: 'error', error: `No hay conexión con el banco en la nube (${nube.motivo}).` });
+    Object.assign(estado, { paso: 'error', error: `No hay conexión con las entidades en la nube (${nube.motivo}).` });
     return pintar();
   }
   try {

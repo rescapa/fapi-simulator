@@ -436,13 +436,13 @@ export function avisarApoderados(m, sesionId) {
   const s = m.as.sesiones.get(sesionId);
   const pendientes = s.conjunta.firmantes.filter((x) => !x.firmo).map((x) => x.nombre);
   registro.añadir({
-    tipo: 'usuario', de: 'as', a: 'usuario', titulo: 'Aviso a los apoderados pendientes (canal del banco)',
+    tipo: 'usuario', de: 'as', a: 'usuario', titulo: 'Aviso a los apoderados pendientes (canal propio de la EPD)',
     detalle: { company: 'Comercial Lima SAC (ficticia)', pending_signers: pendientes, deadline: new Date(s.conjunta.plazo).toISOString() },
     comprobaciones: [
-      { texto: 'El mecanismo de aviso no está normado: depende de los procedimientos internos de la EPD', ref: 'Cap. 8.8', ok: true },
+      { texto: 'El perfil no regula cómo se avisa: depende de los procedimientos internos de la EPD', ref: 'Cap. 8.8', ok: true },
       { texto: 'El aviso no se envía a la ERD: la solicitud sigue sin grant ni tokens', ref: 'Cap. 8.8', ok: true }
     ],
-    nota: 'En el simulador, el banco envía una notificación a la app de cada apoderado pendiente.'
+    nota: `En el simulador, ${epd(m).nombre} envía una notificación a la app de cada apoderado pendiente.`
   });
 }
 
