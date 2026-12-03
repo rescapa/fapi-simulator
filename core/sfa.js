@@ -729,7 +729,7 @@ export async function consultarGrant(m, { mtls, tokenTexto, grantId, cabeceras =
     : !(await firmaPeticion(m, peticion, ok, `Bearer ${tokenTexto}`)) ? error(401, 'invalid_signature')
       : validarTokenGM(m, { mtls, tokenTexto, grantId, scope: 'grant_management_query' }, ok);
   const g = m.as.grants.get(grantId);
-  const r = await firmada(m, peticion, fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g), validTo: g.validTo, authorization_details: g.ad } });
+  const r = await firmada(m, peticion, fallo || { estado: 200, cuerpo: { grant_id: g.id, status: estadoGrant(g), created_at: iso(g.creado), validTo: g.validTo, authorization_details: g.ad } });
   if (!fallo) ok('Solo devuelve estado, alcance y vigencia: nunca datos de las cuentas', 'Cap. 8.5', true);
   http('erd', 'as', 'Consulta del grant (query)', peticion, r, { comprobaciones: lista });
   return r;
@@ -791,9 +791,9 @@ export async function listarGrants(m, { mtls, tokenTexto, consulta = {}, cabecer
       const delUsuario = [...m.as.grants.values()].filter((x) => esTitular(x, a.sub));
       const delCliente = delUsuario.filter((x) => x.clientId === g.clientId);
       ok(`La EPD custodia ${delUsuario.length} grants del usuario; solo se devuelven los ${delCliente.length} de este cliente`, 'Cap. 8.1 · 8.9', true);
-      ok('Sin datos de los recursos subyacentes: estado, alcance y vigencia', 'Cap. 8.9', true);
+      ok('Resumen de cada grant (grant_id, status, created_at, validTo), sin authorization_details ni datos de las cuentas', 'Cap. 8.5 · 8.9', true);
       const items = delCliente.filter((x) => !p.status || estadoGrant(x) === p.status).sort((x, y) => y.creado - x.creado)
-        .map((x) => ({ grant_id: x.id, status: estadoGrant(x), created_at: iso(x.creado), validTo: x.validTo, authorization_details: x.ad }));
+        .map((x) => ({ grant_id: x.id, status: estadoGrant(x), created_at: iso(x.creado), validTo: x.validTo }));
       r = { estado: 200, cuerpo: paginar(base, items, p) };
     }
   }

@@ -1026,7 +1026,6 @@ const pasosRevocarEPD = {
 // y solo le devuelve los suyos. Finanzia necesita para ello el token de algún consentimiento autorizado.
 const EVENTO = { created: ['Creado', 'firma'], merged: ['Ampliado', 'mas'], replaced: ['Reemplazado', 'cambio'], revoked: ['Revocado', 'candado'], expired: ['Expirado', 'reloj'] };
 const canalTexto = (ctx, canal) => ({ ERD: 'desde Finanzia', EPD: `desde la banca de ${B(ctx)}`, AS: 'al vencer su vigencia' }[canal] || '');
-const titularDe = (ad) => (deEmpresa({ ad }) ? 'empresa' : 'persona');
 
 const pasosConsultaERD = {
   login: pasoLoginERD('entidades', 'Quiere ver qué comparte con Finanzia.'),
@@ -1076,7 +1075,7 @@ const pasosConsultaERD = {
     func: (ctx) => (ctx.sinToken
       ? `Finanzia no tiene ningún consentimiento autorizado en ${B(ctx)}: sin un access token no puede pedir la lista (Cap. 8.5). Para volver a consultar necesitaría un consentimiento nuevo.`
       : ctx.listado
-        ? `${ctx.renovado ? 'Finanzia ha renovado su access token con el refresh token y ha' : 'Finanzia ha'} pedido la lista con GET /grants. ${B(ctx)} custodia los consentimientos que la usuaria ha dado a cualquier app (Cap. 8.1), pero solo le devuelve los de Finanzia: el usuario y el cliente salen del access token, así que los ${OTRAS_APPS} de otras apps no aparecen. La respuesta va paginada (page y page-size) con links y meta: ${ctx.listado.meta.totalRecords} en ${ctx.listado.meta.totalPages} ${ctx.listado.meta.totalPages === 1 ? 'página' : 'páginas'}. No incluye datos de las cuentas.`
+        ? `${ctx.renovado ? 'Finanzia ha renovado su access token con el refresh token y ha' : 'Finanzia ha'} pedido la lista con GET /grants. ${B(ctx)} custodia los consentimientos que la usuaria ha dado a cualquier app (Cap. 8.1), pero solo le devuelve los de Finanzia: el usuario y el cliente salen del access token, así que los ${OTRAS_APPS} de otras apps no aparecen. La respuesta va paginada (page y page-size) con links y meta: ${ctx.listado.meta.totalRecords} en ${ctx.listado.meta.totalPages} ${ctx.listado.meta.totalPages === 1 ? 'página' : 'páginas'}. Es un resumen de cada consentimiento (estado y fechas), sin su alcance: los permisos y productos se ven al consultarlo.`
         : 'Finanzia no ha podido obtener la lista de consentimientos.'),
     alPulsar: 'Al abrir uno, Finanzia lo consulta (GET /grants/{grant_id}) con el mismo access token.',
     refs: ['Cap. 8.1', 'Cap. 8.5', 'Anexo 4 · 4.5'], principal: (ctx) => (ctx.listado?.data.length ? 'ver' : null),
@@ -1084,8 +1083,8 @@ const pasosConsultaERD = {
       titulo: B(ctx), sub: 'Tus consentimientos con Finanzia',
       cuerpo: ctx.listado
         ? `<div class="lista-m">${ctx.listado.data.map((x) => fila({
-          ico: titularDe(x.authorization_details) === 'empresa' ? 'usuarios' : 'cuenta', t: PERFIL[titularDe(x.authorization_details)],
-          s: `${tagEstado(x.status)} · dado el ${fecha(x.created_at)} · hasta ${fecha(x.validTo)}<br>${productosCortos([...new Set(x.authorization_details.flatMap((o) => o.identifier || []))])} · ref. ${refCorta(x.grant_id)}`,
+          ico: 'documento', t: `Consentimiento · ref. ${refCorta(x.grant_id)}`,
+          s: `${tagEstado(x.status)} · dado el ${fecha(x.created_at)}<br>hasta ${fecha(x.validTo)}`,
           accion: 'ver', arg: x.grant_id
         })).join('')}</div>
           <p class="dim">${ctx.listado.meta.totalRecords} en total · página 1 de ${ctx.listado.meta.totalPages}</p>`
