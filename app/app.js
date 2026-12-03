@@ -66,8 +66,11 @@ function cuerpo(c) {
   return escapar(corto(c, 400));
 }
 
+// Signature-Input y Content-Digest se leen enteros (componentes firmados, created, keyid, tag);
+// el resto, como el valor de Signature (bytes en Base64), se abrevia.
+const CABECERAS_COMPLETAS = new Set(['signature-input', 'content-digest']);
 function cabeceras(c = {}) {
-  return Object.entries(c).map(([k, v]) => `<span class="k">${escapar(k)}</span>: ${escapar(corto(String(v), 96))}`).join('\n');
+  return Object.entries(c).map(([k, v]) => `<span class="k">${escapar(k)}</span>: ${escapar(CABECERAS_COMPLETAS.has(k.toLowerCase()) ? String(v) : corto(String(v), 96))}`).join('\n');
 }
 
 function bloquePeticion(p) {
