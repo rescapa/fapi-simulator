@@ -17,8 +17,8 @@ export const ACTIONS = {
     ReadOverdraftTransactions: 'Movimientos de sobregiro'
   },
   [TARJETAS]: {
-    ReadCreditCardList: 'Listado de tus tarjetas',
-    ReadCreditCardInformation: 'Datos generales de tus tarjetas',
+    ReadCreditCardList: 'Listado de tarjetas',
+    ReadCreditCardInformation: 'Datos generales de tarjetas',
     ReadCreditCardStatementBalance: 'Saldo del estado de cuenta',
     ReadCreditCardCurrentBalance: 'Saldo actual',
     ReadCreditCardLimits: 'Líneas de crédito aprobadas y disponibles',
@@ -34,7 +34,7 @@ export const FINALIDADES = {
   'BAN-04': { texto: 'Comparación y oferta de productos bancarios', meses: 120 },
   'BAN-05': { texto: 'Apertura de cuenta o vinculación', meses: 6 },
   'BAN-06': { texto: 'Verificación de titularidad de cuenta', meses: 1 },
-  'BAN-07': { texto: 'Gestión finanzas personales', meses: 120 },
+  'BAN-07': { texto: 'Gestión de finanzas personales', meses: 120 },
   'BAN-08': { texto: 'Gestión financiera empresarial', meses: 120 },
   'BAN-09': { texto: 'Asesoría de inversiones o gestión patrimonial', meses: 120 },
   'BAN-10': { texto: 'Portabilidad Crediticia', meses: 1 },
@@ -61,6 +61,22 @@ export const FINALIDADES = {
   'PRV-07': { texto: 'Consolidación previsional', meses: 120 },
   'PRV-08': { texto: 'Traspaso de AFP', meses: 3 }
 };
+
+// Anexo 1, numeral 7: tipos de documento admitidos en sfa_user.documentType.
+export const DOCUMENTOS = {
+  '01': 'Documento Nacional de Identidad (DNI)',
+  '02': 'Carné de extranjería',
+  '05': 'Pasaporte',
+  '06': 'Registro Único de Contribuyentes (RUC)',
+  '07': 'Carné de identidad emitido por el Ministerio de Relaciones Exteriores',
+  '08': 'Carné de Permiso Temporal de Permanencia (CPTP)',
+  '09': 'Permiso Temporal de Permanencia (PTP)'
+};
+export const DNI = '01';
+
+// Cap. 11: tipo del Security Event Token de la revocación de un grant. El perfil solo publica como
+// ejemplo urn:sfa:pe:events:participant-status-changed; este nombre lo elige el simulador.
+export const EVENTO_REVOCACION = 'urn:sfa:pe:events:grant-revoked';
 
 // Endpoints del RS y action que los habilita (Anexo 1, numeral 4).
 export const RUTAS = [

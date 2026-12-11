@@ -1,22 +1,46 @@
 // Ejemplos de respuesta de cada endpoint: el caso correcto y los errores del Anexo 4 del
-// Perfil FAPI 2.0 Perú (V3), con los códigos y motivos de sus tablas. Valores de la entidad elegida.
+// Perfil FAPI 2.0 Perú (v1.0.0), con los códigos y motivos de sus tablas. Valores de la entidad elegida.
 import { entorno } from './catalogo.js';
 import { ENTIDADES, kidAS } from '../../core/entidades.js';
 
-// Datos de ejemplo de cada API del RS (los mismos del simulador).
+// Datos de ejemplo de cada API del RS (los mismos del simulador). Cuentas: esquemas de la
+// especificación técnica de la API de Cuentas (SFA-API-CTA); tarjetas: sin especificación publicada.
+const API = 'https://api.banco-andino.pe';
+const META = { requestDateTime: '2026-12-11T09:30:00-05:00' };
+const sobre = (ruta, data, links = {}) => ({ data, links: { self: `${API}${ruta}`, ...links }, meta: META });
+const MOV = (n, fecha, cargo, importe, glosa, categoria, regulatoria, canal, extra = {}) => ({
+  transactionId: `TX-ACC-4821-000${n}`, status: 'BOOKED', transactionDateTime: `${fecha}T10:00:00-05:00`, bookingDateTime: `${fecha}T10:00:00-05:00`,
+  creditDebitIndicator: cargo ? 'DEBIT' : 'CREDIT', amount: { amount: importe, currency: 'PEN' }, transactionCategory: categoria, regulatoryCategory: regulatoria,
+  additionalEntryInformation: glosa, ...(cargo ? { merchantIndicator: categoria === 'DEBIT_CARD_PURCHASE' } : {}), ...extra, channel: canal
+});
 export const DATOS = {
-  ReadAccountList: { data: [{ accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' }] },
-  ReadAccountInformation: { data: { accountId: 'ACC-4821', nickname: 'Ahorros', mask: '••4821', currency: 'PEN' } },
-  ReadAccountBalances: { data: { accountId: 'ACC-4821', available: { amount: '8210.50', currency: 'PEN' } } },
-  ReadAccountTransactions: { data: [{ fecha: '2026-11-28', concepto: 'Pago de haberes', importe: 3500, currency: 'PEN' }] },
-  ReadOverdraftLimits: { data: { accountId: 'ACC-1093', limit: { amount: '2000.00', currency: 'PEN' } } },
-  ReadOverdraftTransactions: { data: [] },
-  ReadCreditCardList: { data: [{ creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' }] },
-  ReadCreditCardInformation: { data: { creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' } },
-  ReadCreditCardStatementBalance: { data: { creditCardAccountId: 'CC-7731', statementBalance: { amount: '2620.00', currency: 'PEN' } } },
-  ReadCreditCardCurrentBalance: { data: { creditCardAccountId: 'CC-7731', currentBalance: { amount: '2620.00', currency: 'PEN' } } },
-  ReadCreditCardLimits: { data: { creditCardAccountId: 'CC-7731', approved: { amount: '12000.00' }, available: { amount: '9380.00' }, currency: 'PEN' } },
-  ReadCreditCardTransactions: { data: [] }
+  ReadAccountList: sobre('/accounts/v1/accounts', {
+    holder: { identificationType: '01', identification: '45678912' },
+    accounts: [
+      { accountId: 'ACC-1093', productType: 'CHECKING', productName: 'Corriente', currency: 'PEN', maskedAccountNumber: '****1093', status: 'ACTIVE', openingDate: '2023-04-15' },
+      { accountId: 'ACC-4821', productType: 'SAVINGS', productName: 'Ahorros', currency: 'PEN', maskedAccountNumber: '****4821', status: 'ACTIVE', openingDate: '2022-03-15' }
+    ]
+  }),
+  ReadAccountInformation: sobre('/accounts/v1/accounts/ACC-4821', {
+    accountId: 'ACC-4821', holder: { identificationType: '01', identification: '45678912' }, productType: 'SAVINGS', productName: 'Ahorros', subType: 'INDIVIDUAL',
+    currency: 'PEN', accountNumber: '19100000004821', cci: '00219100000000482158', status: 'ACTIVE', openingDate: '2022-03-15', interestRate: { rate: '1.50', rateType: 'TREA' }
+  }),
+  ReadAccountBalances: sobre('/accounts/v1/accounts/ACC-4821/balances', { availableAmount: { amount: '8210.50', currency: 'PEN' }, ledgerAmount: { amount: '8210.50', currency: 'PEN' }, updateDateTime: '2026-12-11T09:29:57-05:00' }),
+  ReadAccountTransactions: sobre('/accounts/v1/accounts/ACC-4821/transactions?pageSize=2', [
+    MOV(3, '2026-12-10', true, '250.00', 'TRANSFERENCIA A ANA', 'TRANSFER', 'INTERBANK_TRANSFER', 'MOBILE_BANKING'),
+    MOV(2, '2026-12-09', true, '184.30', 'SUPERMERCADO PLAZA', 'DEBIT_CARD_PURCHASE', 'DEBIT_CARD_PURCHASE', 'POS', { merchant: { categoryCode: '5411', name: 'SUPERMERCADO PLAZA SAC' } })
+  ], { next: `${API}/accounts/v1/accounts/ACC-4821/transactions?pageSize=2&cursor=bzoy` }),
+  ReadOverdraftLimits: sobre('/accounts/v1/accounts/ACC-1093/overdraft-limits', {
+    overdraftFacility: true, creditLine: { amount: '2000.00', currency: 'PEN' }, usedAmount: { amount: '0.00', currency: 'PEN' }, availableAmount: { amount: '2000.00', currency: 'PEN' },
+    startDate: '2025-02-01T00:00:00-05:00', interestRate: { rate: '65.00', rateType: 'TEA' }, updateDateTime: '2026-12-11T09:29:57-05:00'
+  }),
+  ReadOverdraftTransactions: sobre('/accounts/v1/accounts/ACC-1093/overdraft-transactions', []),
+  ReadCreditCardList: sobre('/credit-card-accounts/v1/accounts', [{ creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' }]),
+  ReadCreditCardInformation: sobre('/credit-card-accounts/v1/accounts/CC-7731', { creditCardAccountId: 'CC-7731', brand: 'Visa Clásica', mask: '••7731' }),
+  ReadCreditCardStatementBalance: sobre('/credit-card-accounts/v1/accounts/CC-7731/statement-balance', { creditCardAccountId: 'CC-7731', statementBalance: { amount: '2620.00', currency: 'PEN' } }),
+  ReadCreditCardCurrentBalance: sobre('/credit-card-accounts/v1/accounts/CC-7731/current-balance', { creditCardAccountId: 'CC-7731', currentBalance: { amount: '2620.00', currency: 'PEN' } }),
+  ReadCreditCardLimits: sobre('/credit-card-accounts/v1/accounts/CC-7731/limits', { creditCardAccountId: 'CC-7731', approved: { amount: '12000.00', currency: 'PEN' }, available: { amount: '9380.00', currency: 'PEN' }, currency: 'PEN' }),
+  ReadCreditCardTransactions: sobre('/credit-card-accounts/v1/accounts/CC-7731/transactions', [])
 };
 
 let v = entorno('andino');
@@ -33,34 +57,40 @@ const JWT = 'eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZy1hcy1hbmRpbm8tMjAyNi0xMSJ9…';
 const e = (codigo, error, descripcion, motivo, extra = {}) => ({ codigo, nombre: `${codigo} ${error || ''} · ${descripcion}`.replace('  ', ' '), cuerpo: error ? { error, ...(extra.detalle ? { error_description: extra.detalle } : {}) } : '', motivo, ...extra });
 const ok = (codigo, nombre, cuerpo, extra = {}) => ({ codigo, nombre: `${codigo} · ${nombre}`, cuerpo, ...extra });
 
+const FIRMA = e(401, 'invalid_signature', 'Firma del mensaje no válida', 'Falta la firma HTTP (RFC 9421) o el Content-Digest, o no verifican contra el JWKS del participante firmante (Cap. 4.2).');
 const FIRMA_TOKEN = [
   e(401, 'invalid_client', 'Cliente no autenticado', 'Falla la autenticación mTLS o el certificado no corresponde al cliente registrado.'),
-  e(401, 'invalid_signature', 'Firma del mensaje no válida', 'Falta la firma HTTP (RFC 9421) o el Content-Digest, o no verifican contra el JWKS del participante (Cap. 4.2). El Anexo 4 solo tabula este código para las APIs del RS; el simulador lo usa también aquí.')
+  FIRMA
 ];
 const GM_COMUNES = [
   e(401, 'invalid_token', 'Token no válido', 'El access token falta, venció, está inactivo o no está vinculado al certificado presentado (cnf).'),
+  FIRMA,
   e(403, 'insufficient_scope', 'Falta el scope', 'El access token no incluye grant_management_query (consulta, listado o historial) o grant_management_revoke (revocación), o se emitió para revocar otro grant.')
 ];
-const NO_ENCONTRADO = e(404, '', 'Grant no encontrado', 'El grant_id no existe o no pertenece al cliente ni al usuario; ambos casos reciben la misma respuesta.');
+const NO_ENCONTRADO = e(404, 'invalid_grant_id', 'Grant no encontrado', 'El grant_id no existe o no pertenece al cliente ni al usuario; ambos casos reciben la misma respuesta.');
 const PAGINACION = e(400, 'invalid_request', 'Parámetros no válidos', 'page o page-size no son enteros positivos, page-size supera 100, o status no es Authorised, Revoked ni Expired.', { detalle: 'Parámetros de paginación no válidos' });
 
 const PAGINA = (base, data) => ({ data, links: { self: `${base}?page=1&page-size=25`, first: `${base}?page=1&page-size=25`, last: `${base}?page=1&page-size=25` }, meta: { totalRecords: data.length, totalPages: 1 } });
 
 function rs(endpoint) {
   const conRecurso = /\{\{(accountId|creditCardAccountId)\}\}/.test(endpoint.url);
+  const movimientos = /^ReadAccountTransactions$|^ReadOverdraftTransactions$/.test(endpoint.action);
   const bearer = (error) => ({ cabeceras: { 'WWW-Authenticate': error ? `Bearer error="${error}"` : 'Bearer' } });
   return [
     ok(200, 'Datos', DATOS[endpoint.action]),
-    e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el encabezado x-fapi-interaction-id u otro parámetro obligatorio, o un parámetro no tiene el formato esperado.', { detalle: 'Falta x-fapi-interaction-id' }),
+    e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el encabezado x-fapi-interaction-id o x-sfa-user-initiated u otro parámetro obligatorio, o un parámetro (pageSize, cursor, fechas) no tiene el formato esperado.', { detalle: 'Falta x-sfa-user-initiated o no es true ni false' }),
     e(401, '', 'Token ausente', 'La solicitud no incluye Authorization; la respuesta incluye WWW-Authenticate: Bearer, sin código de error.', bearer()),
-    e(401, 'invalid_token', 'Token no válido', 'La introspección indica que el access token venció, está inactivo o su grant está revocado o expirado (Cap. 7.1.1).', bearer('invalid_token')),
+    e(401, 'invalid_token', 'Token no válido', 'La introspección indica que el access token venció, está inactivo o su grant está revocado o expirado, incluido el grant de un solo uso ya consumido (Cap. 7.1.1 y 8.6).', bearer('invalid_token')),
     e(401, 'invalid_token', 'Token no vinculado al certificado', 'El certificado de la conexión mTLS no coincide con el hash del claim cnf (Cap. 6.2).', { ...bearer('invalid_token'), detalle: 'Token no vinculado al certificado' }),
     e(401, 'invalid_signature', 'Firma del mensaje no válida', 'Falta la firma HTTP (RFC 9421) o el Content-Digest, o no verifican contra el JWKS del participante firmante (Cap. 4.2).', bearer('invalid_signature')),
     e(403, 'insufficient_scope', 'Operación no consentida', `El grant no incluye la action ${endpoint.action} (Anexo 1).`, { ...bearer('insufficient_scope'), detalle: 'Operación no consentida' }),
     ...(conRecurso ? [e(403, 'insufficient_scope', 'Recurso no consentido', 'El identificador no está entre los consentidos (identifier) o no existe; ambos casos reciben la misma respuesta.', bearer('insufficient_scope'))] : []),
     e(403, 'insufficient_scope', 'Permiso fuera de vigencia', 'La solicitud llega fuera del rango validFrom/validTo del objeto de authorization_details que la habilita.', bearer('insufficient_scope')),
-    e(403, 'insufficient_scope', 'Consentimiento de un solo uso ya utilizado', 'El grant de uso único (recurringIndicator = false) ya fue consumido.', { ...bearer('insufficient_scope'), detalle: 'Consentimiento de un solo uso ya utilizado' }),
-    e(404, '', 'Endpoint inexistente', 'La ruta o el método no existen en la especificación de la API.')
+    e(404, '', 'Endpoint inexistente', 'La ruta o el método no existen en la especificación de la API.'),
+    e(405, '', 'Método no admitido', 'El método HTTP no está definido para la ruta; la respuesta incluye el encabezado Allow.', { cabeceras: { Allow: 'GET' } }),
+    e(406, '', 'Formato no aceptable', 'El encabezado Accept no admite application/json.'),
+    ...(movimientos ? [e(422, 'invalid_date_range', 'Error de negocio', 'El rango de fechas está invertido o excede la profundidad histórica de 36 meses (API de Cuentas, numeral 5.4).', { detalle: 'El rango está invertido o excede la profundidad histórica de 36 meses' })] : []),
+    e(429, '', 'Límite de consumo superado', 'Acceso no iniciado por el usuario (x-sfa-user-initiated: false) que repite una consulta dentro del periodo de frequency (Cap. 7.1 y 8.6); la respuesta incluye Retry-After.', { cabeceras: { 'Retry-After': '86400' } })
   ];
 }
 
@@ -80,15 +110,16 @@ const porEndpoint = () => ({
   'as-jwks': [ok(200, 'JWKS', { keys: [{ kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0', alg: 'ES256', kid: kidAS(ent.clave), use: 'sig' }] })],
   'as-par': [
     ok(201, 'request_uri emitido', { request_uri: 'urn:ietf:params:oauth:request_uri:6esc_11ACC5bwc014ltc14eY22c', expires_in: 90 }),
-    e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el parámetro request o un parámetro obligatorio del request object (por ejemplo sfa_user o response_type).', { detalle: 'Falta el parámetro request' }),
+    e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el parámetro request o un parámetro obligatorio del request object (por ejemplo sfa_user o response_type), o sfa_user.documentType no pertenece al catálogo del Anexo 1 (numeral 7).', { detalle: 'sfa_user.documentType no pertenece al catálogo del Anexo 1' }),
     e(400, 'invalid_request_object', 'Request object no válido', 'La firma no verifica, el algoritmo no es PS256 ni ES256, aud no es el issuer, exp o nbf fuera de vigencia (más de 60 min entre ambos) o el jti ya se usó.'),
     e(400, 'invalid_authorization_details', 'Permisos no válidos', 'authorization_details no cumple la estructura del perfil, o incluye un type o una action fuera del Anexo 1 o de los registrados por el cliente, o validTo supera la vigencia máxima de la finalidad.', { detalle: 'authorization_details[0].validTo excede la vigencia máxima de BAN-01 (12 meses)' }),
+    e(400, 'invalid_authorization_details', 'Recurrencia mezclada', 'Considerando el grant resultante, un mismo type combina objetos con recurringIndicator true y false (Cap. 7.2).', { detalle: 'Cuentas: el grant resultante combina objetos con recurringIndicator true y false' }),
     e(400, 'invalid_scope', 'Scopes no admitidos', 'Se piden a la vez offline_access y grant_management_revoke (Cap. 8.7), o un scope no admitido (falta openid, scopes OIDC de datos o scopes estáticos).', { detalle: 'offline_access y grant_management_revoke no pueden combinarse' }),
     e(400, 'invalid_request', 'Acción de Grant Management no válida', 'grant_management_action distinto de create, merge o replace; merge o replace sin grant_id; create con grant_id; o revocación sin grant_id.', { detalle: 'Acción de Grant Management no válida' }),
     e(400, 'invalid_grant_id', 'Grant no utilizable', 'El grant_id no existe, es de otro cliente o no está en estado autorizado.'),
     e(400, 'invalid_request', 'Redirección no registrada', 'El redirect_uri no coincide exactamente con alguno de los registrados para el cliente.', { detalle: 'Redirección no registrada' }),
     e(400, 'unauthorized_client', 'Fuera del rol habilitado', 'Los permisos solicitados exceden el rol habilitado del cliente en el Directorio (Cap. 2.4).'),
-    e(400, 'invalid_request', 'Parámetro no admitido', 'El request object incluye acr_values o claims: el nivel y los métodos de autenticación del titular no los pide el Cliente OAuth (Cap. 4). La tabla del Anexo 4 escribe «Invalidad_request» por errata.', { detalle: 'Parámetro no admitido' }),
+    e(400, 'invalid_request', 'Parámetro no admitido', 'El request object incluye acr_values o claims: el nivel y los métodos de autenticación del titular no los pide el Cliente OAuth (Cap. 4).', { detalle: 'Parámetro no admitido' }),
     ...FIRMA_TOKEN
   ],
   'as-authorize': [
@@ -100,6 +131,7 @@ const porEndpoint = () => ({
   ],
   'as-token-code': [
     ok(200, 'Tokens', { access_token: JWT, id_token: JWT, token_type: 'Bearer', expires_in: 600, refresh_token: '8xLOxBtZp8', grant_id: GRANT, authorization_details: AD }),
+    ok(200, 'Tokens de un grant de un solo uso (sin refresh token)', { access_token: JWT, id_token: JWT, token_type: 'Bearer', expires_in: 600, grant_id: GRANT, authorization_details: [{ ...AD[0], recurringIndicator: false, frequency: undefined }] }, { motivo: 'Con recurringIndicator false en todos los objetos, el AS no emite refresh token aunque se pida offline_access (Cap. 8.6).' }),
     e(400, 'invalid_request', 'Solicitud mal formada', 'Falta un parámetro obligatorio: code, redirect_uri o code_verifier.', { detalle: 'Falta code_verifier' }),
     e(400, 'invalid_grant', 'Código no válido', 'El código venció (60 s), ya se usó, es de otro cliente o el redirect_uri no coincide. Ante su reutilización, el AS revoca además los tokens emitidos a partir de él.', { detalle: 'Código ya utilizado' }),
     e(400, 'invalid_grant', 'PKCE no válido', 'El code_verifier no corresponde al code_challenge de la solicitud.', { detalle: 'PKCE no válido' }),

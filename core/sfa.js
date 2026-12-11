@@ -3,8 +3,8 @@
 import { registro, comprobador } from './registro.js';
 import { reloj } from './reloj.js';
 import { generarClaves, firmarJWT, verificarJWT, decodificarJWT, huellaCertificado, verificarPeticion, firmarRespuesta } from './cripto.js';
-import { aleatorio, uuid, sha256, b64url, sumarMeses, formulario } from './util.js';
-import { TYPES, ACTIONS, FINALIDADES, RUTAS, CUENTAS, TARJETAS, ACR } from './catalogo.js';
+import { aleatorio, uuid, sha256, b64url, b64urlBytes, texto, sumarMeses, formulario } from './util.js';
+import { TYPES, ACTIONS, FINALIDADES, RUTAS, CUENTAS, TARJETAS, ACR, DOCUMENTOS, DNI, EVENTO_REVOCACION } from './catalogo.js';
 import { ENTIDADES, CLAVES_ENTIDAD, entidad, urls, kidAS, producto, productosDe } from './entidades.js';
 
 export { producto, productosDe };
@@ -15,7 +15,7 @@ export const ERD = {
   nombre: 'Finanzia',
   clientId: 'eb58759b-4a77-4eea-be0c-aa2dd28f4521',
   redirectUri: 'https://app.finanzia.pe/callback',
-  eventos: 'https://notificaciones.finanzia.pe/eventos',
+  eventos: 'https://eventos.finanzia.pe/events',
   subjectDN: 'CN=finanzia-mtls, O=Finanzia SAC (ficticia), C=PE',
   jwksUri: 'https://finanzia.pe/.well-known/jwks.json'
 };
@@ -33,6 +33,8 @@ export const PERSONAS = {
   41234567: { nombre: 'Otra persona' }
 };
 export const subDe = (m, documento) => entidad(m.banco).subs[documento];
+// Documento del titular a partir de su sub ante este AS (todas las personas ficticias tienen DNI).
+const documentoDe = (m, sub) => Object.entries(entidad(m.banco).subs).find(([, s]) => s === sub)?.[0];
 
 // Antes de la primera solicitud, la ERD elige con qué entidad conecta.
 export function elegirEntidad(m, clave) {
@@ -54,6 +56,8 @@ const PLAZO_CODIGO = 60_000;
 const PLAZO_SOLICITUD = 20 * 60_000;
 const PLAZO_FIRMAS = 24 * 3600_000;
 const VIDA_ACCESS = 600;
+// Cap. 8.6: el primer (y único) acceso de un consentimiento de un solo uso se completa en 60 min.
+const PLAZO_UNICO = 60 * 60_000;
 
 export const KID_ERD = 'sig-erd-2026-09';
 export const KID_AS = kidAS('andino');
@@ -187,8 +191,10 @@ async function firmaPeticion(m, peticion, ok, autorizacion) {
 }
 
 // Toda respuesta del AS y del RS va firmada (tag fapi-2-response) con la clave de Firma JWS de la EPD.
+// Cap. 4.2: devuelve el x-fapi-interaction-id recibido o, si la petición no lo trae, uno nuevo.
 async function firmada(m, peticion, r) {
-  return { ...r, cabeceras: { ...(r.cabeceras || {}), ...(await firmarRespuesta(r, peticion, claveAS(m))) } };
+  const id = { 'x-fapi-interaction-id': peticion.cabeceras?.['x-fapi-interaction-id'] || uuid() };
+  return { ...r, cabeceras: { ...id, ...(r.cabeceras || {}), ...(await firmarRespuesta(r, peticion, claveAS(m))) } };
 }
 
 // El certificado presentado en el mTLS debe estar vigente y habilitado en el Directorio (Cap. 6 y 10).
@@ -207,12 +213,19 @@ function validarCliente(m, mtls, clientId, ok) {
 const esTitular = (g, sub) => !!g && !!sub && (g.sub === sub || (g.facultados || []).includes(sub));
 
 export function estadoGrant(g) {
-  if (g && g.estado === 'Authorised' && new Date(g.validTo).getTime() < reloj.ahora()) {
-    g.estado = 'Expired';
-    g.historial.push({ hora: reloj.ahora(), evento: 'Expirado por validTo', tipo: 'expired', canal: 'AS' });
-  }
+  if (g && g.estado === 'Authorised' && new Date(g.validTo).getTime() < reloj.ahora()) expirar(g, 'Expirado por validTo');
+  // Cap. 8.6: vencidos los 60 min desde la primera consulta, el grant de un solo uso pasa a Expired.
+  if (g && g.estado === 'Authorised' && g.unico && reloj.ahora() > g.unico.inicio + PLAZO_UNICO) expirar(g, 'Expirado: vencieron los 60 min del uso único');
   return g?.estado;
 }
+
+function expirar(g, evento) {
+  g.estado = 'Expired';
+  g.historial.push({ hora: reloj.ahora(), evento, tipo: 'expired', canal: 'AS' });
+}
+
+// Cap. 7.2 y 8.6: un grant es de un solo uso cuando todos sus objetos tienen recurringIndicator false.
+export const esUnico = (ad) => ad.length > 0 && ad.every((o) => o.recurringIndicator === false);
 
 // ---------- Metadata (RFC 8414) ----------
 export function metadataAS(m) {
@@ -285,6 +298,15 @@ export function validarAD(ad, ahoraMs, tiposRegistrados) {
   return null;
 }
 
+// Cap. 7.2: considerando el grant resultante, un mismo type no puede mezclar objetos de un solo uso
+// (recurringIndicator false) y recurrentes (true).
+export function mezclaRecurrencia(ad) {
+  const porType = new Map();
+  for (const o of ad) porType.set(o.type, (porType.get(o.type) || new Set()).add(o.recurringIndicator));
+  const t = [...porType].find(([, v]) => v.size > 1)?.[0];
+  return t ? `${TYPES[t]?.nombre || t}: el grant resultante combina objetos con recurringIndicator true y false` : null;
+}
+
 const esFechaUTC = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v) && !Number.isNaN(new Date(v).getTime());
 
 // ---------- AS · POST /par (Cap. 5) ----------
@@ -313,6 +335,7 @@ export async function par(m, { mtls, cuerpo, cabeceras }) {
   if (!ok('Sin acr_values ni claims (no solicitables por el cliente)', 'Cap. 4.2 · 5.3', !('acr_values' in r) && !('claims' in r))) return fin(error(400, 'invalid_request', 'Parámetro no admitido'));
   if (!ok('response_type = code y response_mode = jwt (JARM)', 'Cap. 4.2', r.response_type === 'code' && r.response_mode === 'jwt')) return fin(error(400, 'invalid_request', 'response_type o response_mode no admitidos'));
   if (!ok('Incluye sfa_user con tipo y número de documento', 'Cap. 5.2 · 5.3', r.sfa_user?.documentType && r.sfa_user?.documentNumber)) return fin(error(400, 'invalid_request', 'Falta sfa_user'));
+  if (!ok(`sfa_user.documentType del catálogo (01, 02, 05, 06, 07, 08 o 09): «${r.sfa_user.documentType}»`, 'Anexo 1 · 7', !!DOCUMENTOS[r.sfa_user.documentType])) return fin(error(400, 'invalid_request', 'sfa_user.documentType no pertenece al catálogo del Anexo 1'));
 
   const scopes = String(r.scope || '').split(' ').filter(Boolean);
   // Cap. 4.2: openid obligatorio; ni scopes OIDC de datos ni scopes estáticos (el acceso va en authorization_details).
@@ -340,6 +363,9 @@ export async function par(m, { mtls, cuerpo, cabeceras }) {
     // Tipos que el cliente registró en el DCR y que además publica este AS (no todas emiten tarjetas).
     const e = validarAD(r.authorization_details, reloj.ahora(), cliente.tipos.filter((t) => epd(m).tipos.includes(t)));
     if (!ok('authorization_details conforme: types, actions, purpose y vigencia máxima', 'Cap. 7 · Anexo 1', !e)) return fin(error(400, 'invalid_authorization_details', e));
+    const resultante = accion === 'merge' ? [...m.as.grants.get(r.grant_id).ad, ...r.authorization_details] : r.authorization_details;
+    const mezcla = mezclaRecurrencia(resultante);
+    if (!ok('Ningún type del grant resultante mezcla recurringIndicator true y false', 'Cap. 7.2', !mezcla)) return fin(error(400, 'invalid_authorization_details', mezcla));
   }
   if (!ok('PKCE con método S256', 'Cap. 5.3', r.code_challenge && r.code_challenge_method === 'S256')) return fin(error(400, 'invalid_request'));
 
@@ -400,12 +426,12 @@ export async function autenticar(m, sesionId, { documento, metodo }) {
   const persona = { nombre: PERSONAS[documento]?.nombre || 'Desconocida', sub: subDe(m, documento) || uuid() };
   const enPlazo = ok('Solicitud dentro del plazo de 20 min desde la respuesta PAR', 'Cap. 8.2', reloj.ahora() - s.creado <= PLAZO_SOLICITUD);
   ok('Autenticación reforzada (acr urn:sfa:pe:acr:reforzada)', 'Anexo 1 · 6', true);
-  const coincide = ok('La persona autenticada corresponde al tipo y número de documento de sfa_user', 'Cap. 5.2', s.solicitud.sfa_user.documentType === 'DNI' && documento === s.solicitud.sfa_user.documentNumber);
+  const coincide = ok('La persona autenticada corresponde al tipo y número de documento de sfa_user', 'Cap. 5.2', s.solicitud.sfa_user.documentType === DNI && documento === s.solicitud.sfa_user.documentNumber);
   const amr = metodo === 'app' ? ['swk', 'face', 'mfa'] : ['pwd', 'face', 'mfa'];
   s.auth = { sub: persona.sub, authTime: reloj.segundos(), amr, nombre: persona.nombre };
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Autenticación reforzada (SCA)',
-    detalle: { documentType: 'DNI', documentNumber: documento, amr }, comprobaciones: lista, error: !coincide || !enPlazo
+    detalle: { documentType: DNI, documentNumber: documento, amr }, comprobaciones: lista, error: !coincide || !enPlazo
   });
   if (!enPlazo) return { ...(await responderJARM(m, s, { error: 'access_denied', error_description: 'Solicitud decaída' })), fallo: 'plazo' };
   if (!coincide) return { ...(await responderJARM(m, s, { error: 'access_denied', error_description: 'Usuario distinto del esperado' })), fallo: 'persona' };
@@ -486,7 +512,7 @@ export function autenticarFirmante(m, sesionId, nombre, documento) {
   s.conjunta.autenticado = nombre;
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Autenticación reforzada de ${nombre} (su móvil)`,
-    detalle: { signer: nombre, documentType: 'DNI', documentNumber: documento, amr: ['swk', 'face', 'mfa'] },
+    detalle: { signer: nombre, documentType: DNI, documentNumber: documento, amr: ['swk', 'face', 'mfa'] },
     comprobaciones: lista, error: !enPlazo || !facultado
   });
   return enPlazo && facultado;
@@ -681,14 +707,17 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
   }, claveAS(m));
   jwts.push({ etiqueta: 'Access token', token: at, verificado: true }, { etiqueta: 'ID Token', token: idToken, verificado: true });
   const respuesta = { access_token: at, id_token: idToken, token_type: 'Bearer', expires_in: VIDA_ACCESS };
-  if (scopes.includes('offline_access')) {
+  // Cap. 8.6: un grant de un solo uso no recibe refresh token, aunque se pida offline_access.
+  const unico = !revocacion && esUnico(g.ad);
+  if (unico) ok('Grant de un solo uso: sin refresh token, aunque se pida offline_access', 'Cap. 8.6', true);
+  if (scopes.includes('offline_access') && !unico) {
     const rt = b64url(aleatorio(12));
     m.as.refresh.set(rt, { grantId: g.id, clientId: cuerpo.client_id, scope: s.solicitud.scope, activo: true });
     respuesta.refresh_token = rt;
     m.ultimo.refresh = rt;
   }
   c.emitidos = { access: decodificarJWT(at).contenido.jti, refresh: respuesta.refresh_token };
-  ok(revocacion ? 'Sin refresh token: token de revocación limitado a un único grant' : 'Refresh token solo porque se pidió offline_access', 'Cap. 8.7', true);
+  if (!unico) ok(revocacion ? 'Sin refresh token: token de revocación limitado a un único grant' : 'Refresh token solo porque se pidió offline_access', 'Cap. 8.7', true);
   if (!revocacion) Object.assign(respuesta, { grant_id: g.id, authorization_details: g.ad });
   return fin({ estado: 200, cuerpo: respuesta });
 }
@@ -703,9 +732,14 @@ export function introspeccion(m, tokenTexto) {
   const g = a && m.as.grants.get(a.grantId);
   const estado = g ? estadoGrant(g) : null;
   const activo = !!a && a.activo && reloj.ahora() < a.exp && estado === 'Authorised';
+  // Cap. 7.1.1: como mínimo, si el token está activo, cnf, client_id, el identificador del grant, su
+  // estado, sus authorization_details y la identificación del titular. Inactivo: solo active (RFC 7662).
   const cuerpo = activo
-    // active ya refleja el estado del grant (false si no está en Authorised); el RS no necesita el grant_id.
-    ? { active: true, client_id: ERD.clientId, scope: a.scope, exp: Math.floor(a.exp / 1000), cnf: { 'x5t#S256': a.cnf }, ...(a.soloGrant ? {} : { authorization_details: g.ad }) }
+    ? {
+      active: true, client_id: ERD.clientId, scope: a.scope, exp: Math.floor(a.exp / 1000), cnf: { 'x5t#S256': a.cnf },
+      grant_id: g.id, grant_status: estado, sub: a.sub, sfa_user: { documentType: DNI, documentNumber: documentoDe(m, a.sub) },
+      ...(a.soloGrant ? {} : { authorization_details: g.ad })
+    }
     : { active: false };
   http('rs', 'as', 'Introspección del access token', { metodo: 'POST', url: `${epd(m).mtls}/introspect`, cuerpo: 'token=eyJ…', mtls: 'certificado del RS' },
     { estado: 200, cuerpo },
@@ -721,7 +755,7 @@ function validarTokenGM(m, { mtls, tokenTexto, grantId, scope }, ok) {
   if (!ok(`El token incluye el scope ${scope}`, 'Anexo 4 · 4.5', String(a.scope).includes(scope))) return error(403, 'insufficient_scope');
   if (scope === 'grant_management_revoke' && !ok('El token de revocación es para este grant concreto', 'Cap. 8.9', a.soloGrant === grantId)) return error(403, 'insufficient_scope');
   const objetivo = m.as.grants.get(grantId);
-  if (!ok('El grant existe y pertenece al cliente y al usuario', 'Anexo 4 · 4.5', objetivo && objetivo.clientId === ERD.clientId && esTitular(objetivo, a.sub))) return { estado: 404, cuerpo: '' };
+  if (!ok('El grant existe y pertenece al cliente y al usuario', 'Anexo 4 · 4.5', objetivo && objetivo.clientId === ERD.clientId && esTitular(objetivo, a.sub))) return error(404, 'invalid_grant_id');
   return null;
 }
 
@@ -857,7 +891,7 @@ export function accederBancaEPD(m, documento) {
   const persona = PERSONAS[documento];
   registro.añadir({
     tipo: 'usuario', de: 'usuario', a: 'as', titulo: 'Acceso a la banca móvil (canal de la EPD)',
-    detalle: { channel: `Banca móvil de ${epd(m).nombre}`, documentType: 'DNI', documentNumber: documento, amr: ['pwd', 'face', 'mfa'] },
+    detalle: { channel: `Banca móvil de ${epd(m).nombre}`, documentType: DNI, documentNumber: documento, amr: ['pwd', 'face', 'mfa'] },
     comprobaciones: [
       { texto: 'Autenticación reforzada del propio canal, conforme a la normativa vigente', ref: 'Cap. 8.7 · 8.9', ok: !!persona },
       { texto: 'No es un flujo OAuth del perfil: no hay PAR, request_uri ni tokens grant_management_*', ref: 'Cap. 8.7', ok: true }
@@ -940,71 +974,235 @@ export async function revocarDesdeEPD(m, grantId) {
   await emitirEvento(m, grantId);
 }
 
-// ---------- Eventos (Cap. 11): webhook CloudEvents firmado, sobre mTLS ----------
+// ---------- Eventos (Cap. 11): Security Event Token (RFC 8417) entregado por push (RFC 8935) ----------
 async function emitirEvento(m, grantId) {
   const origen = reloj.ahora();
-  const evento = {
-    specversion: '1.0', id: uuid(), source: epd(m).issuer, type: 'pe.sfa.grant.revocado',
-    time: new Date(origen).toISOString(), datacontenttype: 'application/json', data: { grantId }
+  const iat = Math.floor(origen / 1000);
+  // Solo tipo, sujeto (opaco), origen y hora: sin datos del usuario ni del consentimiento (Cap. 11.3).
+  const set = {
+    iss: epd(m).issuer, aud: ERD.id, iat, jti: uuid(), txn: uuid(),
+    sub_id: { format: 'opaque', id: grantId },
+    events: { [EVENTO_REVOCACION]: { event_timestamp: iat } }
   };
-  const jws = await firmarJWT({ typ: 'JWT', cty: 'application/cloudevents+json' }, evento, claveAS(m));
+  const jws = await firmarJWT({ typ: 'secevent+jwt' }, set, claveAS(m));
   const v = await verificarJWT(jws, m.directorio[epd(m).id].clave);
-  const duplicado = m.erd.eventos.has(evento.id);
-  m.erd.eventos.add(evento.id);
-  if (v.ok && !duplicado) m.erd.estados[grantId] = 'Revocado';
+  const tipoOk = decodificarJWT(jws).cabecera?.typ === 'secevent+jwt' && v.contenido?.aud === ERD.id && !!v.contenido?.events?.[EVENTO_REVOCACION];
+  const duplicado = m.erd.eventos.has(set.jti);
+  m.erd.eventos.add(set.jti);
+  if (v.ok && tipoOk && !duplicado) m.erd.estados[grantId] = 'Revocado';
   const segundos = Math.round((reloj.ahora() - origen) / 1000) + 2;
-  http('as', 'erd', 'Evento de revocación (webhook)', {
+  const peticion = {
     metodo: 'POST', url: m.directorio[ERD.id].eventos,
-    cabeceras: { 'Content-Type': 'application/cloudevents+json' }, cuerpo: jws, mtls: 'certificado Cliente mTLS de la EPD'
-  }, { estado: 202, cuerpo: '' }, {
-    jwts: [{ etiqueta: 'Evento CloudEvents firmado (JWS)', token: jws, verificado: v.ok }],
+    cabeceras: { 'Content-Type': 'application/secevent+jwt', 'x-fapi-interaction-id': uuid() }, cuerpo: jws, mtls: 'certificado Cliente mTLS de la EPD'
+  };
+  // El acuse 202 lo firma la ERD (RFC 9421). Su clave privada solo existe en el navegador: con el
+  // banco en la nube, el acuse se muestra sin firma.
+  const acuse = { estado: 202, cuerpo: '', cabeceras: { 'x-fapi-interaction-id': peticion.cabeceras['x-fapi-interaction-id'] } };
+  const conFirma = !!m.k.erd?.privada;
+  if (conFirma) Object.assign(acuse.cabeceras, await firmarRespuesta(acuse, peticion, m.k.erd));
+  http('as', 'erd', 'Evento de revocación (SET por push)', peticion, acuse, {
+    jwts: [{ etiqueta: 'Security Event Token (SET)', token: jws, verificado: v.ok }],
     comprobaciones: [
-      { texto: 'Endpoint de eventos obtenido del Directorio', ref: 'Cap. 11.1', ok: true },
-      { texto: 'CloudEvents firmado con JWS sobre mTLS; firma verificada por la ERD', ref: 'Cap. 11.1', ok: v.ok },
-      { texto: 'Solo tipo, identificador, origen y hora: sin datos sensibles', ref: 'Cap. 11.3', ok: true },
-      { texto: 'Deduplicación por id y procesamiento idempotente', ref: 'Cap. 11.2', ok: true },
-      { texto: `Entregado en ${segundos} s (máximo 5 min) con acuse 202`, ref: 'Cap. 11.3', ok: segundos <= 300 }
-    ]
+      { texto: 'Endpoint de eventos de la ERD registrado en el Directorio; la EPD se autentica con su certificado Cliente mTLS', ref: 'Cap. 11.1 · 11.5', ok: true },
+      { texto: 'SET (typ secevent+jwt) firmado con la clave de Firma JWS de la EPD; firma verificada por la ERD', ref: 'Cap. 11.1 · RFC 8417', ok: v.ok && tipoOk },
+      { texto: 'Un único evento, sujeto opaco (sub_id) y sin datos sensibles', ref: 'Cap. 11.1 · 11.3 · RFC 9493', ok: true },
+      { texto: 'Deduplicación por jti y procesamiento idempotente', ref: 'Cap. 11.2', ok: !duplicado },
+      { texto: `Entregado en ${segundos} s (máximo 5 min)`, ref: 'Cap. 11.3', ok: segundos <= 300 },
+      { texto: conFirma ? 'Acuse HTTP 202 firmado por la ERD (RFC 9421)' : 'Acuse HTTP 202 (la firma de la ERD no se muestra: su clave privada está en el navegador)', ref: 'Cap. 11.2', ok: true }
+    ],
+    nota: `El tipo ${EVENTO_REVOCACION} lo elige el simulador: el perfil solo publica como ejemplo urn:sfa:pe:events:participant-status-changed.`
   });
 }
 
 // ---------- RS · APIs de datos (Cap. 6.2, 7.1.1, Anexo 4.6) ----------
-// Datos ficticios de cada endpoint del Anexo 1 (numeral 4).
-function datos(ruta, coincidencia, ids) {
-  const id = coincidencia[1];
-  const p = producto(id);
-  const pen = (n) => ({ amount: Number(n || 0).toFixed(2), currency: 'PEN' });
-  const tarjeta = /credit-card-accounts/.test(ruta);
-  if (/\/accounts\/v1\/accounts$/.test(ruta)) return { data: ids.map((i) => ({ accountId: i, nickname: producto(i).nombre, mask: producto(i).mascara, currency: 'PEN' })) };
-  if (/credit-card-accounts\/v1\/accounts$/.test(ruta)) return { data: ids.map((i) => ({ creditCardAccountId: i, brand: producto(i).nombre, mask: producto(i).mascara })) };
-  if (/overdraft-limits$/.test(ruta)) return { data: { accountId: id, limit: pen(p.sobregiro) } };
-  if (/overdraft-transactions$/.test(ruta)) return { data: [] };
-  if (/balances$/.test(ruta)) return { data: { accountId: id, available: pen(p.saldo) } };
-  if (/statement-balance$/.test(ruta)) return { data: { creditCardAccountId: id, statementBalance: pen(p.linea - p.disponible) } };
-  if (/current-balance$/.test(ruta)) return { data: { creditCardAccountId: id, currentBalance: pen(p.linea - p.disponible) } };
-  if (/limits$/.test(ruta)) return { data: { creditCardAccountId: id, approved: pen(p.linea), available: pen(p.disponible), currency: 'PEN' } };
-  if (/transactions$/.test(ruta)) return { data: (p.movimientos || []).map((x) => ({ ...x, currency: 'PEN' })) };
-  return tarjeta
-    ? { data: { creditCardAccountId: id, brand: p.nombre, mask: p.mascara } }
-    : { data: { accountId: id, nickname: p.nombre, mask: p.mascara, currency: 'PEN' } };
+// Cuerpos de petición y respuesta de la API de Cuentas según su especificación técnica (SFA-API-CTA):
+// envoltorio data/links/meta, importes como objeto, paginación por cursor y filtros de fecha. Rutas,
+// consentimiento y errores siguen el Perfil de Seguridad (Anexo 1 y Anexo 4).
+const DIA = 86400_000;
+const lima = (ms) => `${new Date(ms - 5 * 3600_000).toISOString().slice(0, 19)}-05:00`;
+const fechaLima = (ms) => new Date(ms - 5 * 3600_000).toISOString().slice(0, 10);
+const importe = (n) => ({ amount: Math.abs(Number(n || 0)).toFixed(2), currency: 'PEN' });
+
+// Datos ficticios derivados de cada producto (número, CCI, tipo, apertura y tasa).
+function cuenta(p) {
+  const d = p.id.replace(/\D/g, '');
+  const tipo = /CTS/i.test(p.nombre) ? 'CTS' : /plazo/i.test(p.nombre) ? 'TERM_DEPOSIT' : /Corriente|Recaudadora|negocio/i.test(p.nombre) ? 'CHECKING' : 'SAVINGS';
+  const tasa = { SAVINGS: '1.50', CTS: '4.00', TERM_DEPOSIT: '5.25' }[tipo];
+  return {
+    tipo, tasa, numero: `191${d.padStart(11, '0')}`, cci: `002191${d.padStart(12, '0')}58`,
+    apertura: `${2021 + (Number(d) % 4)}-0${1 + (Number(d) % 9)}-15`
+  };
 }
 
-export async function llamarRS(m, { mtls, tokenTexto, ruta, cabeceras }) {
+// Los movimientos de ejemplo se desplazan para que caigan en los últimos 30 días del reloj simulado.
+const REFERENCIA_MOVS = Date.UTC(2026, 11, 1);
+const CATEGORIAS = [
+  [/haberes|planilla/i, 'TRANSFER', 'PAYROLL_CREDIT', 'INTERNET_BANKING'],
+  [/supermercado|compra/i, 'DEBIT_CARD_PURCHASE', 'DEBIT_CARD_PURCHASE', 'POS'],
+  [/recibo|celular/i, 'OTHER', 'BILL_PAYMENT', 'MOBILE_BANKING'],
+  [/depósito cts|depósito en agencia/i, 'OTHER', 'CASH_DEPOSIT', 'BRANCH'],
+  [/intereses/i, 'OTHER', 'INTEREST_EARNED', 'OTHER'],
+  [/microcrédito/i, 'OTHER', 'CREDIT_OPERATION', 'BRANCH'],
+  [/pos/i, 'OTHER', 'OTHER', 'POS'],
+  [/./, 'TRANSFER', 'INTERBANK_TRANSFER', 'MOBILE_BANKING']
+];
+function transacciones(p) {
+  const desplazamiento = Math.floor((reloj.ahora() - REFERENCIA_MOVS) / DIA) * DIA;
+  return (p.movimientos || []).map((x, n) => {
+    const [, categoria, regulatoria, canal] = CATEGORIAS.find(([re]) => re.test(x.description));
+    const ms = Date.parse(`${x.date}T15:00:00Z`) + desplazamiento;
+    const cargo = Number(x.amount) < 0;
+    return {
+      transactionId: `TX-${p.id}-${String(n + 1).padStart(4, '0')}`, status: 'BOOKED',
+      transactionDateTime: lima(ms), bookingDateTime: lima(ms), creditDebitIndicator: cargo ? 'DEBIT' : 'CREDIT',
+      amount: importe(x.amount), transactionCategory: categoria, regulatoryCategory: regulatoria,
+      additionalEntryInformation: x.description.toUpperCase(),
+      ...(cargo ? { merchantIndicator: categoria === 'DEBIT_CARD_PURCHASE' } : {}),
+      ...(cargo && categoria === 'DEBIT_CARD_PURCHASE' ? { merchant: { categoryCode: '5411', name: `${x.description.toUpperCase()} SAC` } } : {}),
+      channel: canal, _ms: ms
+    };
+  }).sort((a, b) => b._ms - a._ms || (a.transactionId < b.transactionId ? 1 : -1));
+}
+
+// Paginación por cursor (numeral 4.4 de la API de Cuentas): pageSize 1–100 (25 por defecto) y un
+// cursor opaco que la ERD toma de los enlaces next y prev.
+const COLECCIONES = /\/accounts\/v1\/accounts(\/[^/]+\/(transactions|overdraft-transactions))?$/;
+const conDatos = (url, q) => {
+  const t = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== '')).toString();
+  return t ? `${url}?${t}` : url;
+};
+function leerConsultaRS(ruta, q) {
+  const fechas = /transactions$/.test(ruta) && !/credit-card/.test(ruta);
+  const size = q.pageSize === undefined ? 25 : Number(q.pageSize);
+  if (!Number.isInteger(size) || size < 1 || size > 100) return { error: 'pageSize debe ser un entero entre 1 y 100' };
+  let inicio = 0;
+  if (q.cursor !== undefined) {
+    try { inicio = Number(/^o:(\d+)$/.exec(texto(b64urlBytes(q.cursor)))[1]); } catch { return { error: 'cursor no válido' }; }
+  }
+  if (!fechas) return { size, inicio };
+  const formato = (v) => v === undefined || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)));
+  if (!formato(q.fromTransactionDate) || !formato(q.toTransactionDate)) return { error: 'fromTransactionDate y toTransactionDate tienen formato AAAA-MM-DD' };
+  const hoy = fechaLima(reloj.ahora());
+  const hasta = q.toTransactionDate || hoy;
+  const desde = q.fromTransactionDate || fechaLima(Date.parse(`${hasta}T12:00:00Z`) - 30 * DIA);
+  const limite = sumarMeses(`${hoy}T00:00:00Z`, -36).slice(0, 10);
+  if (desde > hasta || desde < limite) return { negocio: true, error: 'El rango está invertido o excede la profundidad histórica de 36 meses' };
+  return { size, inicio, desde, hasta };
+}
+const cursor = (n) => b64url(`o:${n}`);
+function pagina(url, q, lista, c) {
+  const trozo = lista.slice(c.inicio, c.inicio + c.size);
+  const base = { ...q, cursor: undefined };
+  return {
+    trozo,
+    links: {
+      self: conDatos(url, q),
+      ...(c.inicio + c.size < lista.length ? { next: conDatos(url, { ...base, cursor: cursor(c.inicio + c.size) }) } : {}),
+      ...(c.inicio > 0 ? { prev: conDatos(url, { ...base, cursor: cursor(Math.max(0, c.inicio - c.size)) }) } : {})
+    }
+  };
+}
+
+function datos(m, g, url, ruta, q, c, ids) {
+  const id = (/\/accounts\/v1\/accounts\/([^/]+)/.exec(ruta) || /credit-card-accounts\/v1\/accounts\/([^/]+)/.exec(ruta) || [])[1];
+  const p = producto(id);
+  const meta = { requestDateTime: lima(reloj.ahora()) };
+  const simple = (data) => ({ data, links: { self: conDatos(url, q) }, meta });
+  const holder = { identificationType: DNI, identification: documentoDe(m, g.sub) };
+  if (/\/accounts\/v1\/accounts$/.test(ruta)) {
+    const lista = ids.filter((i) => producto(i)?.type === CUENTAS).sort().map((i) => {
+      const x = producto(i);
+      const k = cuenta(x);
+      return { accountId: i, productType: k.tipo, productName: x.nombre, currency: 'PEN', maskedAccountNumber: `****${k.numero.slice(-4)}`, status: 'ACTIVE', openingDate: k.apertura };
+    });
+    const pg = pagina(url, q, lista, c);
+    return { data: { holder, accounts: pg.trozo }, links: pg.links, meta };
+  }
+  if (/\/accounts\/v1\/accounts\/[^/]+$/.test(ruta)) {
+    const k = cuenta(p);
+    return simple({
+      accountId: id, holder, productType: k.tipo, productName: p.nombre, subType: 'INDIVIDUAL', currency: 'PEN',
+      accountNumber: k.numero, cci: k.cci, status: 'ACTIVE', openingDate: k.apertura,
+      ...(k.tasa ? { interestRate: { rate: k.tasa, rateType: 'TREA' } } : {}),
+      ...(k.tipo === 'TERM_DEPOSIT' ? { maturityDate: '2027-05-01' } : {})
+    });
+  }
+  if (/\/accounts\/v1\/accounts\/[^/]+\/balances$/.test(ruta)) {
+    return simple({
+      availableAmount: importe(p.saldo), ledgerAmount: importe(p.saldo),
+      ...(cuenta(p).tipo === 'CHECKING' && p.sobregiro ? { availableOverdraft: importe(p.sobregiro) } : {}),
+      updateDateTime: lima(reloj.ahora() - 3000)
+    });
+  }
+  if (/\/accounts\/v1\/accounts\/[^/]+\/transactions$/.test(ruta)) {
+    const lista = transacciones(p).filter((t) => t.transactionDateTime.slice(0, 10) >= c.desde && t.transactionDateTime.slice(0, 10) <= c.hasta)
+      .map(({ _ms, ...t }) => t);
+    const pg = pagina(url, q, lista, c);
+    return { data: pg.trozo, links: pg.links, meta };
+  }
+  if (/overdraft-limits$/.test(ruta)) {
+    return simple(p.sobregiro
+      ? { overdraftFacility: true, creditLine: importe(p.sobregiro), usedAmount: importe(0), availableAmount: importe(p.sobregiro), startDate: '2025-02-01T00:00:00-05:00', interestRate: { rate: '65.00', rateType: 'TEA' }, updateDateTime: lima(reloj.ahora() - 3000) }
+      : { overdraftFacility: false, updateDateTime: lima(reloj.ahora() - 3000) });
+  }
+  if (/\/accounts\/v1\/accounts\/[^/]+\/overdraft-transactions$/.test(ruta)) {
+    const pg = pagina(url, q, [], c);
+    return { data: pg.trozo, links: pg.links, meta };
+  }
+  // Tarjetas de crédito: sin especificación técnica publicada; mismo envoltorio data/links/meta.
+  const pen = (n) => ({ amount: Number(n || 0).toFixed(2), currency: 'PEN' });
+  if (/credit-card-accounts\/v1\/accounts$/.test(ruta)) return simple(ids.filter((i) => producto(i)?.type === TARJETAS).map((i) => ({ creditCardAccountId: i, brand: producto(i).nombre, mask: producto(i).mascara })));
+  if (/statement-balance$/.test(ruta)) return simple({ creditCardAccountId: id, statementBalance: pen(p.linea - p.disponible) });
+  if (/current-balance$/.test(ruta)) return simple({ creditCardAccountId: id, currentBalance: pen(p.linea - p.disponible) });
+  if (/limits$/.test(ruta)) return simple({ creditCardAccountId: id, approved: pen(p.linea), available: pen(p.disponible), currency: 'PEN' });
+  if (/transactions$/.test(ruta)) return simple([]);
+  return simple({ creditCardAccountId: id, brand: p.nombre, mask: p.mascara });
+}
+
+// Cap. 7.1: los accesos no iniciados por el usuario se limitan a frequency. El simulador cuenta un
+// periodo de la regla desde el primer acceso automático; dentro de él, cada endpoint, recurso y página
+// se puede consultar una vez (el recorrido completo). Repetirlo responde 429 con Retry-After.
+const PERIODOS = { DAILY: DIA, WEEKLY: 7 * DIA, MONTHLY: 30 * DIA, YEARLY: 365 * DIA };
+function periodo(frequency) {
+  const f = /FREQ=(\w+)/.exec(frequency || '')?.[1];
+  const n = Number(/INTERVAL=(\d+)/.exec(frequency || '')?.[1] || 1);
+  return (PERIODOS[f] || DIA) * n;
+}
+
+// Cap. 8.6: recorrido que completa el acceso de un grant de un solo uso: cada endpoint habilitado por
+// las actions, por cada recurso de identifier, hasta su última página.
+function recorridoUnico(g) {
+  const claves = new Set();
+  for (const o of g.ad) {
+    for (const a of o.actions) {
+      const r = RUTAS.find((x) => x.type === o.type && x.action === a);
+      if (!r) continue;
+      if (r.recurso) for (const id of o.identifier) claves.add(`${a}|${id}`);
+      else claves.add(`${a}|*`);
+    }
+  }
+  return [...claves];
+}
+
+export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabeceras, metodo = 'GET' }) {
   const { lista, ok } = comprobador();
+  const [ruta, consulta = ''] = rutaCompleta.split('?');
+  const q = Object.fromEntries(new URLSearchParams(consulta));
   const url = `${epd(m).api}${ruta}`;
-  const peticion = { metodo: 'GET', url, cabeceras, mtls };
+  const peticion = { metodo, url: conDatos(url, q), cabeceras, mtls };
   const e = registro.añadir({ tipo: 'http', de: 'erd', a: 'rs', titulo: `API ${ruta.replace('/v1', '')}`, peticion, respuesta: null, comprobaciones: lista });
-  const idInteraccion = cabeceras['x-fapi-interaction-id'] || uuid();
   const cerrar = async (r) => {
     // Anexo 4: 401 sin token → «Bearer» sin código; el resto de errores del RS llevan su código en WWW-Authenticate.
     const autenticar = r.estado === 401 ? (r.cuerpo?.error ? `Bearer error="${r.cuerpo.error}"` : 'Bearer') : r.estado === 403 ? 'Bearer error="insufficient_scope"' : null;
-    r = await firmada(m, peticion, { ...r, cabeceras: { 'x-fapi-interaction-id': idInteraccion, ...(autenticar ? { 'WWW-Authenticate': autenticar } : {}) } });
+    r = await firmada(m, peticion, { ...r, cabeceras: { ...(r.cabeceras || {}), ...(autenticar ? { 'WWW-Authenticate': autenticar } : {}) } });
     e.respuesta = r;
     e.error = r.estado >= 400;
     registro.actualizar(e);
     return r;
   };
   if (!ok('x-fapi-interaction-id presente', 'Cap. 4.2 · Anexo 4 · 4.6', !!cabeceras['x-fapi-interaction-id'])) return cerrar(error(400, 'invalid_request', 'Falta x-fapi-interaction-id'));
+  const iniciado = cabeceras['x-sfa-user-initiated'];
+  if (!ok(`x-sfa-user-initiated presente (true o false)${iniciado ? `: ${iniciado}` : ''}`, 'Cap. 7.1 · API de Cuentas 4.1', ['true', 'false'].includes(iniciado))) return cerrar(error(400, 'invalid_request', 'Falta x-sfa-user-initiated o no es true ni false'));
   // Cap. 6: el mTLS se exige también ante el RS; un certificado no habilitado no se acepta.
   if (!validarCertificado(m, mtls, ok)) return cerrar(error(401, 'invalid_token', 'Certificado no habilitado en el Directorio'));
   if (!tokenTexto) return cerrar({ estado: 401, cuerpo: '' });
@@ -1015,22 +1213,55 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta, cabeceras }) {
   if (!ok('No es un token de revocación (solo habilita revocar su grant)', 'Cap. 8.5 · 8.7', !i.a.soloGrant)) return cerrar(error(403, 'insufficient_scope', 'Operación no consentida'));
   const regla = RUTAS.find((x) => x.re.test(ruta));
   if (!ok('Ruta del catálogo de APIs', 'Anexo 1 · 4 · Anexo 4 · 4.6', regla)) return cerrar({ estado: 404, cuerpo: '' });
+  if (!ok(`Método admitido (GET): ${metodo}`, 'Anexo 4 · 4.6', metodo === 'GET')) return cerrar({ estado: 405, cuerpo: '', cabeceras: { Allow: 'GET' } });
+  const acepta = cabeceras.Accept || cabeceras.accept;
+  if (!ok(`Accept admite application/json${acepta ? `: ${acepta}` : ''}`, 'Anexo 4 · 4.6', !acepta || /application\/json|\*\/\*/.test(acepta))) return cerrar({ estado: 406, cuerpo: '' });
   const coincidencia = ruta.match(regla.re);
   const ahora = reloj.ahora();
+  const g = i.g;
   // Puede haber varios objetos del mismo type: basta con que uno cubra action, recurso y vigencia.
-  const conAction = i.g.ad.filter((o) => o.type === regla.type && o.actions.includes(regla.action));
+  const conAction = g.ad.filter((o) => o.type === regla.type && o.actions.includes(regla.action));
   if (!ok(`El grant incluye la action ${regla.action}`, 'Anexo 1 · 4', conAction.length)) return cerrar(error(403, 'insufficient_scope', 'Operación no consentida'));
   const conRecurso = regla.recurso ? conAction.filter((o) => o.identifier.includes(coincidencia[regla.recurso])) : conAction;
   if (regla.recurso && !ok('El recurso está entre los identifier consentidos', 'Cap. 7.1.1', conRecurso.length)) return cerrar(error(403, 'insufficient_scope'));
   const vigentes = conRecurso.filter((o) => (!o.validFrom || new Date(o.validFrom) <= ahora) && ahora <= new Date(o.validTo));
   if (!ok('Dentro de la ventana validFrom / validTo', 'Anexo 4 · 4.6', vigentes.length)) return cerrar(error(403, 'insufficient_scope'));
-  // Cap. 8.6: un consentimiento de un solo uso (recurringIndicator=false) se consume en el primer acceso
-  // (en el simulador, el de un access token); después el RS rechaza los accesos posteriores.
-  const unico = vigentes.every((o) => o.recurringIndicator === false);
-  if (unico && i.g.consumido && i.g.consumido !== i.a.jti) {
-    ok('Consentimiento de un solo uso ya utilizado', 'Cap. 8.6 · Anexo 4 · 4.6', false);
-    return cerrar(error(403, 'insufficient_scope', 'Consentimiento de un solo uso ya utilizado'));
+  const c = leerConsultaRS(ruta, COLECCIONES.test(ruta) ? q : {});
+  if (c.error && !c.negocio && !ok('Parámetros de consulta válidos (pageSize, cursor y fechas)', 'API de Cuentas 4.4 · 5.4 · Anexo 4 · 4.6', false)) return cerrar(error(400, 'invalid_request', c.error));
+  if (c.negocio && !ok('Rango de fechas válido (no invertido, ≤ 36 meses)', 'API de Cuentas 5.4 · Anexo 4 · 4.6', false)) return cerrar(error(422, 'invalid_date_range', c.error));
+
+  const unico = esUnico(g.ad);
+  const clave = `${ruta}?${conDatos('', q).slice(1)}`;
+  if (unico) {
+    // Cap. 8.6: la primera consulta abre la ventana de 60 min del acceso único.
+    if (!g.unico) g.unico = { inicio: ahora, hechas: [] };
+    ok(`Consentimiento de un solo uso: acceso abierto hace ${Math.round((ahora - g.unico.inicio) / 60_000)} min (máximo 60)`, 'Cap. 8.6', true);
+  } else if (iniciado === 'false') {
+    const o = vigentes[0];
+    const duracion = periodo(o.frequency);
+    if (!g.automatico || ahora >= g.automatico.inicio + duracion) g.automatico = { inicio: ahora, vistos: [] };
+    const repetido = g.automatico.vistos.includes(clave);
+    if (!ok(`Acceso no iniciado por el usuario dentro de frequency (${o.frequency})`, 'Cap. 7.1 · 8.6', !repetido)) {
+      return cerrar({ estado: 429, cuerpo: '', cabeceras: { 'Retry-After': String(Math.ceil((g.automatico.inicio + duracion - ahora) / 1000)) } });
+    }
+    g.automatico.vistos.push(clave);
+  } else {
+    ok('Acceso iniciado por el usuario: solo se sujeta a los límites de consumo', 'Cap. 7.1', true);
   }
-  if (unico) i.g.consumido = i.a.jti;
-  return cerrar({ estado: 200, cuerpo: datos(ruta, coincidencia, [...new Set(vigentes.flatMap((o) => o.identifier))]) });
+
+  const cuerpo = datos(m, g, url, ruta, q, c, [...new Set(vigentes.flatMap((o) => o.identifier))]);
+  if (unico) {
+    // Cuenta como hecha cuando se llega a la última página (sin enlace next).
+    if (!cuerpo.links?.next) {
+      const hecha = `${regla.action}|${regla.recurso ? coincidencia[regla.recurso] : '*'}`;
+      if (!g.unico.hechas.includes(hecha)) g.unico.hechas.push(hecha);
+    }
+    const faltan = recorridoUnico(g).filter((k) => !g.unico.hechas.includes(k));
+    ok(`Recorrido del acceso único: ${g.unico.hechas.length} de ${g.unico.hechas.length + faltan.length} consultas`, 'Cap. 8.6', true);
+    if (!faltan.length) {
+      expirar(g, 'Expirado: uso único completado');
+      ok('Acceso único completado: el AS pasa el grant a Expired y rechaza todo acceso posterior', 'Cap. 8.6', true);
+    }
+  }
+  return cerrar({ estado: 200, cuerpo });
 }

@@ -4,7 +4,12 @@
 
 Simulador visual de los flujos del Perfil de Seguridad FAPI 2.0 del Sistema de Finanzas Abiertas del Perú: **PAR, RAR y Grant Management**. La usuaria elige entre tres entidades ficticias (un banco, una caja y una financiera), cada una con su propio AS y sus datos. El simulador muestra a la vez la parte funcional (un móvil con la app de Finanzia, la ERD, y la de la entidad) y la técnica (diagrama de secuencia, peticiones HTTP, JWT decodificados, comprobaciones con su capítulo y relojes). La **consola de APIs** permite además invocar cada endpoint como en Postman, ver sus especificaciones OpenAPI y descargar la colección y los YAML (ver [Consola de APIs](#consola-de-apis)).
 
-Normativa de referencia: `20261124 - Entregable 1 (V3) - Perfil de Seguridad FAPI 2.0.md` (carpeta superior). Estilos: `guia-estilos-MBC.md`.
+Normativa de referencia (carpeta superior):
+
+- **Perfil de Seguridad FAPI 2.0 Perú v1.0.0**, tal como está publicado en el Confluence de la SBS (2026-12-10): `20261124 - Entregable 1 (V3) - Perfil de Seguridad FAPI 2.0.md`, regenerado desde Confluence, con las figuras en `media-fapi-confluence/`.
+- **Especificación de la API de Cuentas** (SFA-API-CTA, borrador 1.0.0, 2026-11-27): `Especificacion API de Cuentas (SFA-API-CTA).md` y `sfa-accounts-v1.0.0.yaml`. El simulador toma de ella **solo los esquemas de petición y respuesta** de las APIs de cuentas. Rutas, consentimiento (RAR con actions y purpose) y errores siguen el Perfil, porque la especificación discrepa de él: usa `urn:sfa:pe:data:accounts:v1` con `datatypes` y `privileges`, la ruta `current-overdraft-limit` y errores con otro formato.
+
+Estilos: `guia-estilos-MBC.md`.
 
 ## Cómo usarlo
 
@@ -76,6 +81,29 @@ Con «Ejemplo», las opciones de gestión parten de un consentimiento autorizado
 | PKCE S256, `Content-Digest` (RFC 9530) y firma de mensajes HTTP (RFC 9421) en peticiones y respuestas: ver abajo | La red: en local, todos los actores viven en el navegador; con las entidades en la nube, sus AS y RS corren en una Edge Function, pero Directorio y ERD siguen en el navegador |
 | Validaciones del AS y del RS según los capítulos 4 a 8, 11 y el Anexo 4 | El paso del tiempo: un reloj simulado puede adelantarse para provocar caducidades |
 
+### Controles del perfil v1.0.0 que conviene conocer
+
+- **`sfa_user`:** `documentType` usa el catálogo del Anexo 1 · 7 (`01` DNI, `02` CE, `05` Pasaporte, `06` RUC, `07`, `08`, `09`). Cualquier otro valor se rechaza con `400 invalid_request`.
+- **Introspección (Cap. 7.1.1):** con el token activo devuelve `cnf`, `client_id`, `grant_id`, `grant_status`, `sub`, `sfa_user` (identificación del titular) y `authorization_details`. El access token sigue sin `grant_id`.
+- **Un solo uso (Cap. 8.6):** si todos los objetos tienen `recurringIndicator: false`, el AS no emite refresh token. El acceso único es el recorrido de cada endpoint habilitado por las actions, por cada recurso, hasta la última página. Se puede repetir una consulta mientras no se completa, con un máximo de 60 min desde la primera. Al completarse o vencer el plazo, el grant pasa a `Expired` y los accesos posteriores responden `401 invalid_token`.
+- **Recurrencia (Cap. 7.2):** en el grant resultante, un mismo type no puede mezclar objetos con `recurringIndicator` true y false (`400 invalid_authorization_details`).
+- **`x-sfa-user-initiated`:** es obligatoria en el RS. Con `false`, el acceso se limita a `frequency`. El simulador cuenta un periodo de la regla (DAILY, WEEKLY, MONTHLY o YEARLY por INTERVAL) desde el primer acceso automático. Dentro de él, cada endpoint, recurso y página se consulta una vez; repetirlo responde `429` con `Retry-After`. Es una interpretación del simulador. Finanzia envía siempre `true`, porque en el simulador los accesos los pide la usuaria.
+- **Ampliación (Cap. 7.1.1):** la entidad muestra los recursos ya autorizados como fijos, sin poder retirarlos, y los adicionales sin marcar.
+- **Eventos (Cap. 11):** la revocación se notifica con un Security Event Token (RFC 8417, Shared Signals, `typ` `secevent+jwt`). Se entrega por push (RFC 8935) a `POST /events` de la ERD, con `sub_id` opaco y acuse `202` firmado por la ERD. Con las entidades en la nube, la firma del acuse no se muestra, porque la clave de Finanzia está en el navegador. El tipo `urn:sfa:pe:events:grant-revoked` lo elige el simulador: el perfil solo publica `participant-status-changed` como ejemplo.
+- **`x-fapi-interaction-id`:** el AS y el RS devuelven el recibido o generan uno.
+- **Anexo 4:** `401 invalid_signature` en todos los endpoints firmados y `404 invalid_grant_id` en Grant Management. El RS añade `405` (con `Allow`), `406`, `422 invalid_date_range` (movimientos) y `429`.
+
+### APIs de cuentas (esquemas de la especificación SFA-API-CTA)
+
+- **Envoltorio:** `data`, `links` (`self`, y `next`/`prev` en colecciones) y `meta.requestDateTime` (hora de Lima).
+- **Listado:** `data.holder` (identificación del usuario autenticado) y `data.accounts[]` (`accountId`, `productType`, `productName`, `currency`, `maskedAccountNumber`, `status`, `openingDate`).
+- **Datos generales:** número completo, CCI, `subType` y tasa TREA.
+- **Saldos:** `availableAmount`, `ledgerAmount` y `availableOverdraft`, como objetos `Amount`.
+- **Movimientos:** `status`, `creditDebitIndicator`, importe positivo, categorías regulatorias, comercio y canal.
+- **Sobregiro:** `overdraftFacility`, `creditLine`, `usedAmount`, `availableAmount` y tasa TEA.
+- **Petición:** `pageSize` (1–100, 25 por defecto) y `cursor` opaco en las colecciones. `fromTransactionDate` y `toTransactionDate` en los movimientos: por defecto, los últimos 30 días; como máximo, 36 meses de profundidad.
+- **Tarjetas:** no tienen especificación publicada; mantienen sus cuerpos de referencia con el mismo envoltorio.
+
 ### Firma de mensajes HTTP (RFC 9421)
 
 Toda llamada de la ERD al AS (PAR, token, Grant Management) y al RS (APIs) va firmada, y toda respuesta también. Quien recibe verifica antes de procesar: el AS y el RS rechazan con `401 invalid_signature` y la ERD descarta la respuesta.
@@ -109,10 +137,11 @@ Cómo se usa:
 
 1. Elige la petición en el árbol (en móvil, en el selector «Petición») y pulsa **Enviar** (o Ctrl + Intro). La URL, la cabecera `Authorization` y el cuerpo se pueden editar.
 2. Para un recorrido completo, sigue el orden que sugiere la consola: **Solicitud PAR → Autorización → Canje del código → APIs o Grant Management**. Cada respuesta deja en las variables lo que necesita la siguiente.
-3. **Autorización:** se abre una ventana con la pantalla de la entidad. Primero la autenticación reforzada (con el DNI de `sfa_user`; otro DNI, por ejemplo 41234567, provoca el rechazo `access_denied`) y después el consentimiento, con los productos que se comparten. La consola recoge el `code` de la respuesta JARM.
+3. **Autorización:** se abre una ventana con la pantalla de la entidad. Primero la autenticación reforzada (con el DNI de `sfa_user`, tipo de documento `01`; otro DNI, por ejemplo 41234567, provoca el rechazo `access_denied`) y después el consentimiento, con los productos que se comparten. La consola recoge el `code` de la respuesta JARM.
 4. **Revocación:** `DELETE /grants/{grant_id}` exige un token de revocación. Envía un PAR con `"scope": "openid grant_management_revoke"` y el `grant_id`, sin `authorization_details`, `grant_management_action` ni `offline_access`; confirma en la ventana; canjea el código y lanza la revocación. Con un token normal, el AS responde `403 insufficient_scope`.
 5. **Probar rechazos:** en «Request object» se puede cambiar cualquier claim (quitar `openid`, poner un `validTo` excesivo…). En «Firma y mTLS» se puede quitar la firma HTTP (`401 invalid_signature`) o usar otro certificado habilitado de Finanzia que no está ligado a los tokens (`401 invalid_token`).
-6. «Nueva sesión» empieza de cero con la misma entidad; cambiar de entidad también.
+6. **APIs del RS:** en «Cabeceras», `x-sfa-user-initiated` se puede poner a `false` para ver el límite por `frequency`: repetir la misma consulta automática responde `429`. La URL admite `pageSize`, `cursor`, `fromTransactionDate` y `toTransactionDate`.
+7. «Nueva sesión» empieza de cero con la misma entidad; cambiar de entidad también.
 
 | Carpeta | Endpoints | Requisitos |
 |---|---|---|
@@ -120,12 +149,12 @@ Cómo se usa:
 | AS · Descubrimiento | `GET /.well-known/openid-configuration`, `GET /jwks.json` | Públicos |
 | AS · Autorización | `POST /par`, `GET /authorize` (navegador), `POST /token` (canje del código y renovación) | mTLS y firma HTTP (salvo `/authorize`) |
 | AS · Grant Management | `GET /grants`, `GET /grants/{grant_id}`, `GET /grants/{grant_id}/history`, `DELETE /grants/{grant_id}` | mTLS, firma HTTP y access token |
-| RS · Cuentas | Las 6 rutas de `urn:sfa:pe:accounts:v1` (Anexo 1 · 4.1) | mTLS, firma HTTP y access token |
-| RS · Tarjetas de crédito | Las 6 rutas de `urn:sfa:pe:credit-cards:v1` (Anexo 1 · 4.2) | mTLS, firma HTTP y access token |
+| RS · Cuentas | Las 6 rutas de `urn:sfa:pe:accounts:v1` (Anexo 1 · 4.1), con los cuerpos de la API de Cuentas | mTLS, firma HTTP, access token y `x-sfa-user-initiated` |
+| RS · Tarjetas de crédito | Las 6 rutas de `urn:sfa:pe:credit-cards:v1` (Anexo 1 · 4.2) | mTLS, firma HTTP, access token y `x-sfa-user-initiated` |
 
 ### Especificaciones
 
-OpenAPI 3.1 del Authorization Server, del Resource Server y del Directorio, para la entidad elegida, con el YAML a la izquierda (con resaltado de sintaxis) y la documentación interactiva de Swagger UI a la derecha, como en editor.swagger.io. Las especificaciones se generan desde el mismo catálogo que la colección y siguen la norma V3: seguridad mTLS y Bearer, cabeceras de firma HTTP, esquemas (request object, `sfa_user`, `authorization_details`, grants y eventos), ejemplos de petición (el contenido del request object del PAR en alta, ampliación, reemplazo y revocación; los formularios del token para el canje y la renovación; y valores de ejemplo en cabeceras, rutas y paginación) y, en cada operación, un ejemplo de la respuesta correcta y de cada error del Anexo 4 con su motivo. Financiera Inti no emite tarjetas: su RS solo documenta las rutas de cuentas.
+OpenAPI 3.1 del Authorization Server, del Resource Server y del Directorio, para la entidad elegida, con el YAML a la izquierda (con resaltado de sintaxis) y la documentación interactiva de Swagger UI a la derecha, como en editor.swagger.io. Las especificaciones se generan desde el mismo catálogo que la colección y siguen el perfil v1.0.0: seguridad mTLS y Bearer, cabeceras de firma HTTP, esquemas (request object, `sfa_user` con el catálogo de documentos, `authorization_details`, grants y eventos; en el RS, los de la API de Cuentas con sus parámetros `pageSize`, `cursor` y fechas, y la cabecera `x-sfa-user-initiated`), ejemplos de petición (el contenido del request object del PAR en alta, ampliación, reemplazo y revocación; los formularios del token para el canje y la renovación; y valores de ejemplo en cabeceras, rutas y paginación) y, en cada operación, un ejemplo de la respuesta correcta y de cada error del Anexo 4 con su motivo. Financiera Inti no emite tarjetas: su RS solo documenta las rutas de cuentas.
 
 «Try it out» está desactivado, porque desde Swagger UI no se puede firmar ni simular el mTLS: las llamadas se hacen desde la Colección.
 
@@ -133,7 +162,7 @@ OpenAPI 3.1 del Authorization Server, del Resource Server y del Directorio, para
 
 | Archivo | Contenido |
 |---|---|
-| `sfa-fapi2.postman_collection.json` | Colección de Postman v2.1 **de referencia**: las 23 peticiones por carpetas, con sus cabeceras, cuerpos y descripción, y 182 ejemplos guardados (la respuesta correcta y cada error del Anexo 4 de cada endpoint) |
+| `sfa-fapi2.postman_collection.json` | Colección de Postman v2.1 **de referencia**: las 23 peticiones por carpetas, con sus cabeceras, cuerpos y descripción, y 214 ejemplos guardados (la respuesta correcta y cada error del Anexo 4 de cada endpoint) |
 | `sfa-<entidad>.postman_environment.json` | Entorno de Postman con las URL de la entidad elegida y las variables |
 | `as-<entidad>.yaml`, `rs-<entidad>.yaml`, `directorio.yaml` | Especificaciones OpenAPI 3.1 («Descargar YAML» baja la que se está viendo; «Todos los YAML», las tres) |
 

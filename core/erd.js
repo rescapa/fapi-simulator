@@ -3,7 +3,7 @@ import { registro, comprobador } from './registro.js';
 import { reloj } from './reloj.js';
 import { firmarJWT, verificarJWT, decodificarJWT, pkce, firmarPeticion, verificarRespuesta } from './cripto.js';
 import { uuid, aleatorio, b64url, formulario, inicioDelDia, sumarMeses } from './util.js';
-import { CUENTAS, TARJETAS, ACR, AMR } from './catalogo.js';
+import { CUENTAS, TARJETAS, ACR, AMR, DNI } from './catalogo.js';
 import { ERD, DIRECTORIO, metadataAS, estadoGrant, epd, perfil } from './sfa.js';
 import { entidad, nombreEntidad } from './entidades.js';
 import { AS, partirDePropio as copiarPropio } from './banco.js';
@@ -125,7 +125,7 @@ export async function solicitar(ctx, { accion, grantId, ad, scope }) {
     scope, code_challenge: reto, code_challenge_method: 'S256', state: ctx.state,
     ...(accion ? { grant_management_action: accion } : {}),
     ...(grantId ? { grant_id: grantId } : {}),
-    sfa_user: { documentType: 'DNI', documentNumber: ctx.dni },
+    sfa_user: { documentType: DNI, documentNumber: ctx.dni },
     ...(ad ? { authorization_details: ad } : {})
   };
   const request = await firmarJWT({ typ: 'oauth-authz-req+jwt' }, r, ctx.m.k.erd);
@@ -258,12 +258,16 @@ export async function asegurarAccess(ctx) {
 }
 
 // ---------- APIs (Cap. 6.2 y 7.1.1) ----------
-export async function api(ctx, ruta, tokenTexto = ctx.tokens?.access) {
+// iniciado: x-sfa-user-initiated. En el simulador, Finanzia consulta las APIs porque la usuaria lo pide.
+export async function api(ctx, ruta, tokenTexto = ctx.tokens?.access, { iniciado = true } = {}) {
   const m = ctx.m;
   const url = `${epd(ctx.m).api}${ruta}`;
   const mtls = m.escenario === 'cert-distinto' ? m.huellaOtro : m.huellaErd;
   // En el inspector el token se abrevia; la firma cubre la cabecera Authorization completa.
-  const cab = { Authorization: 'Bearer eyJ…', ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http', tokenTexto && `Bearer ${tokenTexto}`)) };
+  const cab = {
+    Authorization: 'Bearer eyJ…', Accept: 'application/json', 'x-sfa-user-initiated': String(iniciado),
+    ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http', tokenTexto && `Bearer ${tokenTexto}`))
+  };
   return recibir(ctx, 'GET', url, await AS.llamarRS(m, { mtls, tokenTexto, ruta, cabeceras: cab }));
 }
 
@@ -271,10 +275,10 @@ export async function cargarDatos(ctx) {
   const datos = { cuentas: [], tarjetas: [] };
   const lista = await api(ctx, '/accounts/v1/accounts');
   if (lista.estado !== 200) return { error: lista };
-  for (const c of lista.cuerpo.data) {
+  for (const c of lista.cuerpo.data.accounts) {
     const s = await api(ctx, `/accounts/v1/accounts/${c.accountId}/balances`);
     if (s.estado !== 200) return { error: s };
-    datos.cuentas.push({ id: c.accountId, saldo: Number(s.cuerpo.data.available.amount) });
+    datos.cuentas.push({ id: c.accountId, saldo: Number(s.cuerpo.data.availableAmount.amount) });
   }
   // Solo se llama a las APIs de lo consentido: la respuesta del token trae el alcance del grant.
   const consentidos = (ctx.consulta?.authorization_details || []).map((o) => o.type);

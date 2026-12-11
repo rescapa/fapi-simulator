@@ -6,7 +6,7 @@ import { ENDPOINTS, CARPETAS, entorno, requestObjectAlta, CAPTURADAS } from './c
 import { ENTIDADES } from '../../core/entidades.js';
 import { ejemplos } from './ejemplos.js';
 
-const ESTADOS = { 200: 'OK', 201: 'Created', 204: 'No Content', 303: 'See Other', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found' };
+const ESTADOS = { 200: 'OK', 201: 'Created', 204: 'No Content', 303: 'See Other', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 422: 'Unprocessable Content', 429: 'Too Many Requests' };
 
 // Ejemplos guardados (pestaña «Examples» de Postman): la respuesta correcta y los errores del Anexo 4.
 function respuestas(e, request) {
@@ -32,13 +32,15 @@ function respuestas(e, request) {
 const ESQUEMA = 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json';
 
 const AVISO = [
-  'Colección de referencia del Simulador FAPI 2.0 Perú (Perfil de Seguridad FAPI 2.0, Entregable 1, V3).',
+  'Colección de referencia del Simulador FAPI 2.0 Perú (Perfil de Seguridad FAPI 2.0 Perú, v1.0.0).',
   '',
   'Las entidades y sus URL son ficticias: las peticiones documentan el perfil y se ejecutan desde la consola del simulador, que firma y simula el mTLS. Para usarla contra una implementación real hace falta:',
   '- Certificado Cliente mTLS del participante (tls_client_auth), configurado en Postman para los hosts mtls.* y api.*.',
   '- Firma HTTP (RFC 9421) en cada petición: cabeceras Signature-Input y Signature con tag="fapi-2-request", y Content-Digest (RFC 9530) si hay cuerpo. Postman no firma con PS256/ES256 por sí solo: requiere un script de pre-request.',
   '- Request object firmado (JAR) en la solicitud PAR, con la clave de Firma JWS del participante.',
-  '- La autorización la abre el navegador de la usuaria (GET /authorize): el code vuelve en la respuesta JARM.'
+  '- La autorización la abre el navegador de la usuaria (GET /authorize): el code vuelve en la respuesta JARM.',
+  '',
+  'Cuerpos de petición y respuesta de la API de Cuentas según su especificación técnica (SFA-API-CTA); rutas, consentimiento y errores según el Perfil.'
 ].join('\n');
 
 function url(raw) {
@@ -54,6 +56,10 @@ function cabeceras(e) {
   const h = [];
   if (e.mtls || e.firma || e.bearer) h.push({ key: 'x-fapi-interaction-id', value: '{{$guid}}' });
   if (e.bearer) h.push({ key: 'Authorization', value: 'Bearer {{access_token}}' });
+  if (e.op === 'llamarRS') {
+    h.push({ key: 'Accept', value: 'application/json' });
+    h.push({ key: 'x-sfa-user-initiated', value: 'true', description: 'true si la pide el usuario; false si es un acceso automático, limitado a frequency (Cap. 7.1).' });
+  }
   if (e.cuerpo) h.push({ key: 'Content-Type', value: 'application/x-www-form-urlencoded' });
   if (e.firma) {
     if (e.cuerpo) h.push({ key: 'Content-Digest', value: 'sha-256=:<SHA-256 del cuerpo en Base64>:', description: 'RFC 9530' });

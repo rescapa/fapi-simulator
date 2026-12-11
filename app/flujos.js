@@ -706,6 +706,8 @@ const pasosConjunta = {
 
 // ---------- 3 · Ampliar ----------
 const NUEVA = 'ReadOverdraftLimits';
+// Recursos ya autorizados en el grant (de cualquier type).
+const autorizados = (ctx) => [...new Set((grantDe(ctx)?.ad || []).flatMap((o) => o.identifier || []))];
 const pasosAmpliar = {
   login: pasoLoginERD('bancos', 'Esta vez Finanzia le propondrá compartir un dato más.'),
   bancos: pasoBancosERD('ficha', { soloActivos: true }),
@@ -729,6 +731,8 @@ const pasosAmpliar = {
     acciones: {
       continuar: async (ctx) => {
         ctx.adNuevo = [{ ...ctx.ad[0], actions: [...ctx.ad[0].actions, NUEVA] }];
+        // Cap. 7.1.1: en la ampliación, lo ya autorizado queda fijo y lo adicional empieza sin marcar.
+        ctx.seleccion = new Set(autorizados(ctx));
         const r = await E.solicitar(ctx, { accion: 'merge', grantId: ctx.tokens.grantId, ad: ctx.adNuevo, scope: E.SCOPE_ALTA });
         if (r.estado !== 201) return errorERD(ctx, 'No pudimos iniciar la ampliación', '', r);
         E.redirigir(ctx);
@@ -740,20 +744,30 @@ const pasosAmpliar = {
   sca: pasoSCA('confirmar'),
   confirmar: {
     titulo: (ctx) => `Confirmación en ${B(ctx)}`, quien: 'Usuario ↔ AS (SCA)',
-    func: (ctx) => `La usuaria se ha autenticado de nuevo, como exige toda ampliación. ${B(ctx)} destaca solo lo que se añade; lo ya autorizado aparece plegado y sin cambios.`,
+    func: (ctx) => `La usuaria se ha autenticado de nuevo, como exige toda ampliación. ${B(ctx)} destaca lo que se añade. Las cuentas ya autorizadas aparecen como tales y no se pueden retirar; las demás se ofrecen sin marcar. Retirar una cuenta solo es posible con un reemplazo.`,
     alPulsar: (ctx) => `Autorizar: ${B(ctx)} amplía el mismo grant y responde por JARM. Finanzia canjea el código, comprueba que el refresh token anterior ya no sirve y consulta los límites de sobregiro.`,
-    refs: ['Cap. 8.5'], principal: 'autorizar',
+    refs: ['Cap. 7.1.1', 'Cap. 8.5'], principal: 'autorizar',
     pantalla: (ctx) => {
       const cuentas = productosDe(ctx, CUENTAS, [...ctx.seleccion]);
+      const fijas = autorizados(ctx);
+      const filas = productosDe(ctx, CUENTAS).map((p) => (fijas.includes(p.id)
+        ? fila({ ico: 'cuenta', t: descProducto(p), s: 'Ya autorizada · no se puede retirar aquí', fin: casilla(true) })
+        : fila({ ico: 'cuenta', t: descProducto(p), s: 'Adicional disponible', accion: 'alternar', arg: p.id, fin: casilla(ctx.seleccion.has(p.id)), marcado: ctx.seleccion.has(p.id) }))).join('');
       return movil({
         app: 'epd', titulo: 'Finanzia quiere ampliar su acceso',
         cuerpo: `${bloque('Se añade', permisos([[`${etiquetaAction(CUENTAS, NUEVA)} · ${cuentas.map(descProducto).join(', ')}`, 'nuevo']]))}
+          ${bloque('Cuentas', `<div class="lista-m">${filas}</div>`)}
           <details class="metodo"><summary>Ya autorizado (sin cambios)</summary><div class="metodo-cuerpo">${permisos(resumenAD(grantDe(ctx).ad))}</div></details>
           ${bloque('Finalidad', `<p class="literal">${ctx.ad[0].purpose.detail}</p>`)}`,
         pie: `${btn('Autorizar ampliación', 'autorizar')}${btn('Rechazar', 'rechazar', { tipo: 'ghost' })}`
       });
     },
     acciones: {
+      alternar: (ctx, id) => {
+        if (autorizados(ctx).includes(id)) return null;
+        ctx.seleccion.has(id) ? ctx.seleccion.delete(id) : ctx.seleccion.add(id);
+        return null;
+      },
       autorizar: async (ctx) => {
         const d = await E.aprobar(ctx, true);
         return cerrarAutorizacion(ctx, d.jarm, {
@@ -763,7 +777,7 @@ const pasosAmpliar = {
             c.sobregiros = [];
             for (const p of productosDe(c, CUENTAS, [...c.seleccion])) {
               const r = await E.api(c, `/accounts/v1/accounts/${p.id}/overdraft-limits`);
-              if (r.estado === 200) c.sobregiros.push({ p, limite: Number(r.cuerpo.data.limit.amount) });
+              if (r.estado === 200) c.sobregiros.push({ p, limite: Number(r.cuerpo.data.creditLine?.amount || 0) });
             }
             return 'ampliado';
           }
@@ -931,7 +945,7 @@ const pasosRevocarERD = {
   },
   revocado: {
     titulo: 'Resultado y propagación', quien: 'AS → ERD (JARM) · ERD → AS (token, DELETE) · AS → ERD (evento)',
-    func: (ctx) => `Finanzia llamó a DELETE /grants/{id} con el token válido solo para ese grant y ${B(ctx)} respondió 204: el grant está revocado. Los refresh tokens se anularon al instante y el evento firmado llegó a Finanzia dentro del plazo de 5 min.`,
+    func: (ctx) => `Finanzia llamó a DELETE /grants/{id} con el token válido solo para ese grant y ${B(ctx)} respondió 204: el grant está revocado. Los refresh tokens se anularon al instante y el evento de seguridad (SET firmado, entregado por push) llegó a Finanzia dentro del plazo de 5 min.`,
     alPulsar: 'Finanzia intenta actualizar la evaluación con el access token que tenía antes de la revocación, para comprobar que ya no sirve.',
     refs: ['Cap. 8.7', 'Cap. 11.3'], principal: 'probar',
     pantalla: (ctx) => movil({
@@ -980,7 +994,7 @@ const pasosRevocarEPD = {
     titulo: 'Revocar desde la banca', quien: 'Banca EPD → AS (consulta interna)',
     func: 'La banca ha leído el consentimiento en su propio AS por una interfaz interna y muestra finalidad, permisos y productos. La usuaria ya está autenticada en su banca, así que no hace falta PAR.',
     alPulsar: (ctx) => (ctx.hoja
-      ? `Revocar: la banca pide a su propio AS, por una interfaz interna que el perfil no regula, que revoque el grant, sin PAR ni token grant_management_revoke. Después ${B(ctx)} avisa a Finanzia con un evento firmado.`
+      ? `Revocar: la banca pide a su propio AS, por una interfaz interna que el perfil no regula, que revoque el grant, sin PAR ni token grant_management_revoke. Después ${B(ctx)} avisa a Finanzia con un Security Event Token firmado (RFC 8417), entregado por push.`
       : 'Se abre la hoja de confirmación.'),
     refs: ['Cap. 8.7', 'Cap. 8.9'], principal: (ctx) => (ctx.hoja ? 'revocar' : 'pedir'),
     entrar: (ctx) => AS.consultarDesdeEPD(ctx.m, ctx.grantBanca),
@@ -1005,8 +1019,8 @@ const pasosRevocarEPD = {
     }
   },
   aviso: {
-    titulo: 'Aviso en Finanzia', quien: 'Banca EPD → AS (revocación interna) · AS → ERD (webhook)',
-    func: (ctx) => `La banca pidió a su AS, por una interfaz interna, que revocara el grant, sin PAR ni token grant_management_revoke: el perfil solo los exige cuando revoca la ERD. El AS de ${B(ctx)} lo pasó a Revoked e invalidó la familia de tokens. Después envió a Finanzia un CloudEvent firmado por mTLS; Finanzia lo verificó, respondió 202 y actualizó el estado. El evento solo lleva tipo, identificador, origen y hora.`,
+    titulo: 'Aviso en Finanzia', quien: 'Banca EPD → AS (revocación interna) · AS → ERD (SET por push)',
+    func: (ctx) => `La banca pidió a su AS, por una interfaz interna, que revocara el grant, sin PAR ni token grant_management_revoke: el perfil solo los exige cuando revoca la ERD. El AS de ${B(ctx)} lo pasó a Revoked e invalidó la familia de tokens. Después envió a Finanzia, por push sobre mTLS, un Security Event Token (RFC 8417, Shared Signals) firmado; Finanzia lo verificó, respondió con un 202 firmado y actualizó el estado. El SET solo lleva el tipo de evento, el identificador opaco del grant, el emisor y la hora.`,
     refs: ['Cap. 8.7', 'Cap. 11.1', 'Cap. 11.2', 'Cap. 11.3'],
     pantalla: (ctx) => movil({
       titulo: 'Avisos',
@@ -1214,7 +1228,7 @@ export const FLUJOS = [
   },
   {
     id: 'revocar-epd', grupo: 'epd', previo: true, nombre: 'Revocar desde la banca', sub: 'Canal de la EPD · evento a la ERD',
-    resumen: 'La usuaria revoca desde la banca de su entidad, sin PAR: el grant pasa a Revoked y Finanzia recibe un evento firmado en menos de 5 min.',
+    resumen: 'La usuaria revoca desde la banca de su entidad, sin PAR: el grant pasa a Revoked y Finanzia recibe un evento de seguridad (SET) en menos de 5 min.',
     refs: ['Cap. 8.7', 'Cap. 11'],
     escenarios: ['normal'], inicio: 'entidad', camino: ['entidad', 'acceso', 'banca', 'detalle', 'aviso'], pasos: pasosRevocarEPD
   }

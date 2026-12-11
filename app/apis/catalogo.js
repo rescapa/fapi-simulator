@@ -33,7 +33,7 @@ export function requestObjectAlta() {
     response_type: 'code', response_mode: 'jwt', redirect_uri: ERD.redirectUri,
     scope: 'openid offline_access grant_management_query',
     grant_management_action: 'create',
-    sfa_user: { documentType: 'DNI', documentNumber: '45678912' },
+    sfa_user: { documentType: '01', documentNumber: '45678912' },
     authorization_details: [{ type: CUENTAS, ...base, actions: ['ReadAccountList', 'ReadAccountBalances', 'ReadAccountTransactions'] }]
   };
 }
@@ -90,7 +90,7 @@ export const ENDPOINTS = [
   ...RUTAS.map((r) => ({
     id: `rs-${r.action}`, carpeta: r.type === CUENTAS ? 'RS · Cuentas' : 'RS · Tarjetas de crédito', nombre: ACTIONS[r.type][r.action],
     metodo: 'GET', url: `{{api}}${rutaRS(r)}`, op: 'llamarRS', mtls: true, firma: true, bearer: true, action: r.action, type: r.type,
-    descripcion: `Requiere la action ${r.action} del type ${TYPES[r.type].nombre} en el grant y, si lleva identificador, que el recurso esté entre los identifier consentidos (Anexo 1 · 4, Cap. 7.1.1).`
+    descripcion: `Requiere la action ${r.action} del type ${TYPES[r.type].nombre} en el grant y, si lleva identificador, que el recurso esté entre los identifier consentidos (Anexo 1 · 4, Cap. 7.1.1). Cabeceras x-fapi-interaction-id y x-sfa-user-initiated obligatorias.${r.type === CUENTAS ? ' Cuerpos según la especificación de la API de Cuentas (SFA-API-CTA).' : ''}`
   }))
 ];
 

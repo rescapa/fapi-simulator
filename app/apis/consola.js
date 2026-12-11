@@ -162,7 +162,12 @@ async function enviar() {
       case 'consultarGrant': { const cabeceras = await cab(); peticion = { ...peticion, cabeceras }; r = await AS.consultarGrant(m, { mtls, tokenTexto: token, grantId, cabeceras }); break; }
       case 'historialGrant': { const cabeceras = await cab(); peticion = { ...peticion, cabeceras }; r = await AS.historialGrant(m, { mtls, tokenTexto: token, grantId, consulta, cabeceras }); break; }
       case 'revocarGrant': { const cabeceras = await cab(); peticion = { ...peticion, cabeceras }; r = await AS.revocarGrant(m, { mtls, tokenTexto: token, grantId, cabeceras }); break; }
-      case 'llamarRS': { const cabeceras = await cab(); peticion = { ...peticion, cabeceras }; r = await AS.llamarRS(m, { mtls, tokenTexto: token, ruta: u.pathname, cabeceras }); break; }
+      case 'llamarRS': {
+        const cabeceras = { Accept: 'application/json', 'x-sfa-user-initiated': ed.iniciado || 'true', ...(await cab()) };
+        peticion = { ...peticion, cabeceras };
+        r = await AS.llamarRS(m, { mtls, tokenTexto: token, ruta: `${u.pathname}${u.search}`, cabeceras });
+        break;
+      }
       default: r = { estado: 404, cuerpo: '' };
     }
   } catch (err) {
@@ -200,7 +205,7 @@ function capturar(e, r) {
     if (c.grant_id) st.vars.grant_id = c.grant_id;
   }
   if (e.op === 'listarGrants' && r.estado === 200 && !st.vars.grant_id && c.data?.[0]) st.vars.grant_id = c.data[0].grant_id;
-  if (e.id === 'rs-ReadAccountList' && r.estado === 200 && c.data?.[0]) st.vars.accountId = c.data[0].accountId;
+  if (e.id === 'rs-ReadAccountList' && r.estado === 200 && c.data?.accounts?.[0]) st.vars.accountId = c.data.accounts[0].accountId;
   if (e.id === 'rs-ReadCreditCardList' && r.estado === 200 && c.data?.[0]) st.vars.creditCardAccountId = c.data[0].creditCardAccountId;
 }
 
@@ -253,20 +258,23 @@ function ventana(tipo, datos) {
       const { sol, revocacion } = datos;
       const tipos = (sol.authorization_details || []).map((o) => o.type);
       const productos = productosDe(st.entidad, 'persona').filter((p) => tipos.includes(p.type));
-      const pre = new Set(e.preseleccion.persona);
+      // Cap. 7.1.1: en una ampliación, lo ya autorizado aparece fijo y lo adicional sin marcar.
+      const merge = sol.grant_management_action === 'merge';
+      const fijos = merge ? new Set((st.m.as.grants.get(sol.grant_id)?.ad || []).flatMap((o) => o.identifier || [])) : new Set();
+      const pre = merge ? fijos : new Set(e.preseleccion.persona);
       dlg.innerHTML = `<form method="dialog" class="v-movil">
         <p class="v-marca">${icono('banco')}${escapar(e.nombre)} <span>(${e.ficticio})</span></p>
         <h2>${revocacion ? 'Finanzia dejará de acceder a tus datos' : 'Finanzia (ficticia) solicita acceso'}</h2>
         ${revocacion ? `<p class="v-nota">Grant ${escapar(sol.grant_id || '')}. Es definitivo.</p>` : (sol.authorization_details || []).map((o) => `<div class="v-bloque"><p class="v-literal">${escapar(o.purpose?.detail || '')}</p>
           <p><strong>${escapar(TYPES[o.type]?.nombre || o.type)}</strong>: ${(o.actions || []).map((x) => escapar(etiquetaAction(o.type, x))).join(', ')}</p>
           <p class="v-nota">Hasta ${escapar(String(o.validTo || '').slice(0, 10))}</p></div>`).join('')}
-        ${revocacion ? '' : `<fieldset class="v-productos"><legend>Productos que compartes</legend>${productos.map((p) => `<label><input type="checkbox" name="p" value="${p.id}" ${pre.has(p.id) ? 'checked' : ''}>${escapar(p.nombre)} ${escapar(p.mascara)}</label>`).join('')}</fieldset>`}
+        ${revocacion ? '' : `<fieldset class="v-productos"><legend>Productos que compartes</legend>${productos.map((p) => `<label><input type="checkbox" name="p" value="${p.id}" ${pre.has(p.id) ? 'checked' : ''} ${fijos.has(p.id) ? 'disabled' : ''}>${escapar(p.nombre)} ${escapar(p.mascara)}${fijos.has(p.id) ? ' · ya autorizado' : ''}</label>`).join('')}</fieldset>`}
         <div class="v-pie"><button class="btn ${revocacion ? 'btn-peligro' : 'btn-primary'}" value="si">${revocacion ? 'Confirmar revocación' : 'Autorizar'}</button><button class="btn btn-ghost" value="no">${revocacion ? 'Cancelar' : 'Rechazar'}</button></div>
       </form>`;
       dlg.querySelector('form').addEventListener('submit', (ev) => {
         ev.preventDefault();
         if (ev.submitter?.value !== 'si') return cerrar(null);
-        cerrar(revocacion ? [] : [...dlg.querySelectorAll('[name=p]:checked')].map((x) => x.value));
+        cerrar(revocacion ? [] : [...new Set([...fijos, ...[...dlg.querySelectorAll('[name=p]:checked')].map((x) => x.value)])]);
       });
     }
     dlg.addEventListener('cancel', () => resolver(null), { once: true });
@@ -344,6 +352,7 @@ function arbol() {
 function cabecerasPrevias(e, ed) {
   const filas = [['x-fapi-interaction-id', 'nuevo en cada envío', 'auto']];
   if (ed.autorizacion) filas.push(['Authorization', ed.autorizacion, 'edit']);
+  if (e.op === 'llamarRS') filas.push(['Accept', 'application/json', 'auto'], ['x-sfa-user-initiated', ed.iniciado || 'true', 'iniciado']);
   if (e.cuerpo) filas.push(['Content-Type', 'application/x-www-form-urlencoded', 'auto']);
   if (ed.firmar) {
     if (e.cuerpo) filas.push(['Content-Digest', 'sha-256=:… del cuerpo:', 'auto']);
@@ -367,7 +376,9 @@ function panelPeticion() {
         : 'Parámetros del formulario (application/x-www-form-urlencoded). Las {{variables}} se sustituyen al enviar.'}</p>`;
   } else if (st.tab === 'cabeceras') {
     contenido = `<table class="c-tabla"><thead><tr><th>Cabecera</th><th>Valor</th><th></th></tr></thead><tbody>
-      ${cabecerasPrevias(e, ed).map(([k, val, t]) => `<tr><td>${k}</td><td>${t === 'edit' ? `<input id="autorizacion" class="c-input" value="${escapar(val)}" aria-label="Authorization">` : `<code>${escapar(val)}</code>`}</td><td><span class="c-chip ${t === 'auto' ? 'c-chip-auto' : ''}">${t === 'auto' ? 'la pone la consola' : 'editable'}</span></td></tr>`).join('')}
+      ${cabecerasPrevias(e, ed).map(([k, val, t]) => `<tr><td>${k}</td><td>${t === 'edit' ? `<input id="autorizacion" class="c-input" value="${escapar(val)}" aria-label="Authorization">`
+        : t === 'iniciado' ? `<select id="iniciado" class="c-input" aria-label="x-sfa-user-initiated"><option value="true" ${val === 'true' ? 'selected' : ''}>true · la pide la usuaria</option><option value="false" ${val === 'false' ? 'selected' : ''}>false · acceso automático (limitado por frequency)</option></select>`
+          : `<code>${escapar(val)}</code>`}</td><td><span class="c-chip ${t === 'auto' ? 'c-chip-auto' : ''}">${t === 'auto' ? 'la pone la consola' : 'editable'}</span></td></tr>`).join('')}
     </tbody></table>`;
   } else if (st.tab === 'seguridad') {
     contenido = `<div class="c-seguridad">
@@ -503,6 +514,7 @@ document.addEventListener('change', async (ev) => {
   const ed = edicion();
   if (ev.target.id === 'firmar') { ed.firmar = ev.target.checked; pintar(); }
   if (ev.target.id === 'certificado') ed.certificado = ev.target.value;
+  if (ev.target.id === 'iniciado') ed.iniciado = ev.target.value;
   if (ev.target.id === 'entidad') await nuevaSesion(ev.target.value);
   if (ev.target.id === 'api') { st.api = ev.target.value; pintar(); }
   if (ev.target.id === 'selector') { st.sel = ev.target.value; st.resp = null; pintar(); }

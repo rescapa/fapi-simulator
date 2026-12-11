@@ -1,7 +1,7 @@
 // Especificaciones OpenAPI 3.1 del AS, del RS y del Directorio, para la entidad elegida.
-// Se generan desde el catálogo y siguen el Perfil de Seguridad FAPI 2.0 Perú (V3).
+// Se generan desde el catálogo y siguen el Perfil de Seguridad FAPI 2.0 Perú (v1.0.0) y, en los cuerpos de cuentas, la especificación de la API de Cuentas.
 import { ENTIDADES } from '../../core/entidades.js';
-import { RUTAS, ACTIONS, TYPES, CUENTAS, FINALIDADES } from '../../core/catalogo.js';
+import { RUTAS, ACTIONS, TYPES, CUENTAS, FINALIDADES, DOCUMENTOS } from '../../core/catalogo.js';
 import { entorno, ENDPOINTS, requestObjectAlta } from './catalogo.js';
 import { DATOS, ejemplos } from './ejemplos.js';
 
@@ -150,7 +150,7 @@ function especificacionAS(e, v) {
     openapi: '3.1.0',
     info: {
       title: `SFA · Authorization Server (${e.nombre})`, version: '1.0.0',
-      description: `Authorization Server de ${e.nombre} (ficticio) según el Perfil de Seguridad FAPI 2.0 Perú (Entregable 1, V3): PAR, RAR, JARM, PKCE y Grant Management.\n\nToda llamada por mTLS lleva firma HTTP (RFC 9421) y x-fapi-interaction-id, y toda respuesta va firmada. El listado y el historial de grants son una extensión del SFA (Cap. 8.5).`
+      description: `Authorization Server de ${e.nombre} (ficticio) según el Perfil de Seguridad FAPI 2.0 Perú (v1.0.0): PAR, RAR, JARM, PKCE y Grant Management.\n\nToda llamada por mTLS lleva firma HTTP (RFC 9421) y x-fapi-interaction-id, y toda respuesta va firmada. El listado y el historial de grants son una extensión del SFA (Cap. 8.5).`
     },
     servers: servidorMTLS,
     tags: tags.map((name) => ({ name })),
@@ -203,7 +203,7 @@ function especificacionAS(e, v) {
           security: [{ mtls: [], bearer: [] }], parameters: [...PARAM_FIRMA, ...pag, ref('#/components/parameters/Status')],
           responses: {
             200: { description: 'Página de grants', headers: FIRMA_RESP, content: { 'application/json': { schema: { type: 'object', properties: { data: { type: 'array', items: ref('#/components/schemas/GrantResumen') }, links, meta } } } } },
-            400: err('Parámetros de paginación no válidos', ['invalid_request']), 401: err('Token no válido', ['invalid_token']), 403: err('Falta el scope', ['insufficient_scope'])
+            400: err('Parámetros de paginación no válidos', ['invalid_request']), 401: err('Token o firma HTTP no válidos', ['invalid_token', 'invalid_signature']), 403: err('Falta el scope', ['insufficient_scope'])
           }
         }
       },
@@ -212,12 +212,12 @@ function especificacionAS(e, v) {
         get: {
           tags: ['Grant Management'], summary: 'Consulta de un grant', description: 'Estado, alcance y vigencia; nunca datos de las cuentas. Sin autenticación de la usuaria. Scope grant_management_query.',
           security: [{ mtls: [], bearer: [] }], parameters: PARAM_FIRMA,
-          responses: { 200: { description: 'Grant', headers: FIRMA_RESP, content: { 'application/json': { schema: ref('#/components/schemas/Grant') } } }, 401: err('Token no válido', ['invalid_token']), 403: err('Falta el scope', ['insufficient_scope']), 404: { description: 'No existe o no es de este cliente y usuario (misma respuesta en ambos casos).' } }
+          responses: { 200: { description: 'Grant', headers: FIRMA_RESP, content: { 'application/json': { schema: ref('#/components/schemas/Grant') } } }, 401: err('Token o firma HTTP no válidos', ['invalid_token', 'invalid_signature']), 403: err('Falta el scope', ['insufficient_scope']), 404: err('No existe o no es de este cliente y usuario (misma respuesta en ambos casos).', ['invalid_grant_id']) }
         },
         delete: {
           tags: ['Grant Management'], summary: 'Revocación', description: 'Access token de revocación: PAR con scope grant_management_revoke y el grant_id, sin offline_access, con autenticación específica de la usuaria; limitado a ese grant (Cap. 8.7). Revocar un grant ya revocado o expirado responde 204 sin cambios.',
           security: [{ mtls: [], bearer: [] }], parameters: PARAM_FIRMA,
-          responses: { 204: { description: 'Revocado (o ya en estado final)', headers: FIRMA_RESP }, 401: err('Token no válido', ['invalid_token']), 403: err('Falta el scope o el token es de otro grant', ['insufficient_scope']), 404: { description: 'No existe o no es de este cliente y usuario.' } }
+          responses: { 204: { description: 'Revocado (o ya en estado final)', headers: FIRMA_RESP }, 401: err('Token o firma HTTP no válidos', ['invalid_token', 'invalid_signature']), 403: err('Falta el scope o el token es de otro grant', ['insufficient_scope']), 404: err('No existe o no es de este cliente y usuario.', ['invalid_grant_id']) }
         }
       },
       '/grants/{grant_id}/history': {
@@ -225,7 +225,7 @@ function especificacionAS(e, v) {
         get: {
           tags: ['Grant Management'], summary: 'Historial de un grant', description: 'Eventos del grant en orden cronológico, con fines de auditoría. Scope grant_management_query. Extensión del SFA.',
           security: [{ mtls: [], bearer: [] }], parameters: [...PARAM_FIRMA, ...pag],
-          responses: { 200: { description: 'Página de eventos', headers: FIRMA_RESP, content: { 'application/json': { schema: { type: 'object', properties: { data: { type: 'array', items: ref('#/components/schemas/GrantEvent') }, links, meta } } } } }, 400: err('Parámetros de paginación no válidos', ['invalid_request']), 401: err('Token no válido', ['invalid_token']), 403: err('Falta el scope', ['insufficient_scope']), 404: { description: 'No existe o no es de este cliente y usuario.' } }
+          responses: { 200: { description: 'Página de eventos', headers: FIRMA_RESP, content: { 'application/json': { schema: { type: 'object', properties: { data: { type: 'array', items: ref('#/components/schemas/GrantEvent') }, links, meta } } } } }, 400: err('Parámetros de paginación no válidos', ['invalid_request']), 401: err('Token o firma HTTP no válidos', ['invalid_token', 'invalid_signature']), 403: err('Falta el scope', ['insufficient_scope']), 404: err('No existe o no es de este cliente y usuario.', ['invalid_grant_id']) }
         }
       }
     },
@@ -253,12 +253,18 @@ function especificacionAS(e, v) {
             authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail'), description: 'Ausente en la revocación.' }
           }
         },
-        SfaUser: { type: 'object', required: ['documentType', 'documentNumber'], description: 'Extensión del SFA: usuario que la ERD espera que se autentique (Cap. 5.2).', properties: { documentType: { type: 'string', example: 'DNI' }, documentNumber: { type: 'string' } } },
+        SfaUser: {
+          type: 'object', required: ['documentType', 'documentNumber'], description: 'Extensión del SFA: usuario que la ERD espera que se autentique (Cap. 5.2).',
+          properties: {
+            documentType: { type: 'string', enum: Object.keys(DOCUMENTOS), description: `Catálogo del Anexo 1, numeral 7: ${Object.entries(DOCUMENTOS).map(([k, t]) => `${k} ${t}`).join('; ')}.`, example: '01' },
+            documentNumber: { type: 'string', example: '45678912' }
+          }
+        },
         AuthorizationDetail: ad,
         PARResponse: { type: 'object', properties: { request_uri: { type: 'string' }, expires_in: { type: 'integer', example: 90 } } },
         TokenCode: { type: 'object', required: ['grant_type', 'code', 'redirect_uri', 'code_verifier', 'client_id'], properties: { grant_type: { const: 'authorization_code' }, code: { type: 'string', example: 'SplxlOBeZQQYbYS6WxSbIA' }, redirect_uri: { type: 'string', example: v.redirect_uri }, code_verifier: { type: 'string', example: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk' }, client_id: { type: 'string', example: v.client_id } } },
         TokenRefresh: { type: 'object', required: ['grant_type', 'refresh_token', 'client_id'], properties: { grant_type: { const: 'refresh_token' }, refresh_token: { type: 'string', example: '8xLOxBtZp8' }, client_id: { type: 'string', example: v.client_id } } },
-        TokenResponse: { type: 'object', properties: { access_token: { type: 'string' }, id_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer', example: 600 }, refresh_token: { type: 'string' }, grant_id: { type: 'string' }, authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } },
+        TokenResponse: { type: 'object', properties: { access_token: { type: 'string' }, id_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer', example: 600 }, refresh_token: { type: 'string', description: 'Solo con offline_access y si el grant no es de un solo uso (Cap. 8.6).' }, grant_id: { type: 'string' }, authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } },
         GrantResumen: { type: 'object', properties: { grant_id: { type: 'string' }, status: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] }, created_at: { type: 'string', format: 'date-time' }, validTo: { type: 'string', format: 'date-time' } } },
         Grant: { allOf: [ref('#/components/schemas/GrantResumen'), { type: 'object', properties: { authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } }] },
         GrantEvent: { type: 'object', properties: { type: { type: 'string', enum: ['created', 'merged', 'replaced', 'revoked', 'expired'] }, time: { type: 'string', format: 'date-time' }, channel: { type: 'string', enum: ['ERD', 'EPD', 'AS'] } } }
@@ -268,35 +274,127 @@ function especificacionAS(e, v) {
 }
 
 // ---------- Resource Server ----------
+// Cuentas: esquemas de petición y respuesta de la especificación técnica de la API de Cuentas
+// (SFA-API-CTA). Rutas, consentimiento y errores: los del Perfil (Anexo 1 y Anexo 4).
+const dinero = { $ref: '#/components/schemas/Amount' };
+const ESQUEMAS_CUENTAS = {
+  Amount: { type: 'object', required: ['amount', 'currency'], properties: { amount: { type: 'string', pattern: '^\\d+\\.\\d{2}$', description: 'Importe positivo con dos decimales.', example: '8210.50' }, currency: { type: 'string', description: 'ISO 4217', example: 'PEN' } } },
+  Links: { type: 'object', required: ['self'], properties: { self: { type: 'string', format: 'uri' }, next: { type: 'string', format: 'uri', description: 'Salvo en la última página.' }, prev: { type: 'string', format: 'uri', description: 'Salvo en la primera página.' } } },
+  Meta: { type: 'object', required: ['requestDateTime'], properties: { requestDateTime: { type: 'string', format: 'date-time' } } },
+  Holder: { type: 'object', required: ['identificationType', 'identification'], description: 'Identificación del usuario autenticado.', properties: { identificationType: { type: 'string', description: 'Códigos SBS (01 DNI, 02 CE, 05 Pasaporte, 06 RUC…)', example: '01' }, identification: { type: 'string', maxLength: 15 } } },
+  AccountSummary: {
+    type: 'object', required: ['accountId', 'productType', 'productName', 'currency', 'maskedAccountNumber', 'status', 'openingDate'],
+    properties: {
+      accountId: { type: 'string', minLength: 1, maxLength: 100 }, productType: { type: 'string', enum: ['SAVINGS', 'CHECKING', 'TERM_DEPOSIT', 'CTS', 'ELECTRONIC_MONEY', 'OTHER'] },
+      productName: { type: 'string', maxLength: 70 }, currency: { type: 'string' }, maskedAccountNumber: { type: 'string', example: '****4821' },
+      status: { type: 'string', enum: ['ACTIVE', 'BLOCKED', 'CLOSED'] }, openingDate: { type: 'string', format: 'date' }, closeDate: { type: 'string', format: 'date', description: 'Obligatorio si status es CLOSED.' }
+    }
+  },
+  AccountList: { type: 'object', required: ['holder', 'accounts'], properties: { holder: { $ref: '#/components/schemas/Holder' }, accounts: { type: 'array', items: { $ref: '#/components/schemas/AccountSummary' } } } },
+  Account: {
+    type: 'object', required: ['accountId', 'holder', 'productType', 'productName', 'subType', 'currency', 'accountNumber', 'cci', 'status', 'openingDate'],
+    properties: {
+      accountId: { type: 'string' }, holder: { $ref: '#/components/schemas/Holder' }, productType: { type: 'string', enum: ['SAVINGS', 'CHECKING', 'TERM_DEPOSIT', 'CTS', 'ELECTRONIC_MONEY', 'OTHER'] },
+      productName: { type: 'string', maxLength: 70 }, subType: { type: 'string', enum: ['INDIVIDUAL', 'JOINT_SIMPLE', 'JOINT_SEVERAL'] }, currency: { type: 'string' },
+      accountNumber: { type: 'string', pattern: '^\\d{1,20}$' }, cci: { type: 'string', pattern: '^\\d{20}$' }, status: { type: 'string', enum: ['ACTIVE', 'BLOCKED', 'CLOSED'] },
+      openingDate: { type: 'string', format: 'date' }, closeDate: { type: 'string', format: 'date' },
+      interestRate: { type: 'object', properties: { rate: { type: 'string', example: '1.50' }, rateType: { const: 'TREA' } }, description: 'Obligatorio si el producto genera intereses.' },
+      maturityDate: { type: 'string', format: 'date', description: 'Obligatorio en depósitos a plazo.' }
+    }
+  },
+  Balances: {
+    type: 'object', required: ['availableAmount', 'ledgerAmount', 'updateDateTime'],
+    properties: { availableAmount: dinero, ledgerAmount: dinero, heldAmount: dinero, blockedAmount: dinero, availableOverdraft: dinero, updateDateTime: { type: 'string', format: 'date-time' } }
+  },
+  Transaction: {
+    type: 'object', required: ['transactionId', 'status', 'transactionDateTime', 'creditDebitIndicator', 'amount', 'transactionCategory', 'regulatoryCategory', 'additionalEntryInformation', 'channel'],
+    properties: {
+      transactionId: { type: 'string', maxLength: 100 }, status: { type: 'string', enum: ['BOOKED', 'PENDING'] },
+      transactionDateTime: { type: 'string', format: 'date-time' }, bookingDateTime: { type: 'string', format: 'date-time', description: 'Obligatorio si status es BOOKED.' },
+      creditDebitIndicator: { type: 'string', enum: ['CREDIT', 'DEBIT'] }, amount: dinero,
+      transactionCategory: { type: 'string', enum: ['TRANSFER', 'DEBIT_CARD_PURCHASE', 'ATM', 'CORRESPONDENT_AGENT', 'OTHER'] },
+      regulatoryCategory: { type: 'string', enum: ['INTERBANK_TRANSFER', 'INTRABANK_TRANSFER', 'BILL_PAYMENT', 'DEBIT_CARD_PURCHASE', 'ATM_WITHDRAWAL', 'CASH_DEPOSIT', 'PAYROLL_CREDIT', 'DIRECT_DEBIT', 'INTEREST_EARNED', 'FEE_CHARGE', 'CREDIT_OPERATION', 'TAX_PAYMENT', 'OTHER'] },
+      additionalEntryInformation: { type: 'string', maxLength: 255 }, merchantIndicator: { type: 'boolean', description: 'Obligatorio en cargos.' },
+      merchant: { type: 'object', properties: { categoryCode: { type: 'string', pattern: '^\\d{4}$' }, name: { type: 'string', maxLength: 140 } } },
+      counterparty: { type: 'object', description: 'Solo personas jurídicas.', properties: { identificationType: { type: 'string' }, identification: { type: 'string', maxLength: 34 }, name: { type: 'string', maxLength: 140 } } },
+      channel: { type: 'string', enum: ['BRANCH', 'ATM', 'CORRESPONDENT_AGENT', 'MOBILE_BANKING', 'INTERNET_BANKING', 'BANKING_APP', 'DIGITAL_WALLET', 'POS', 'OTHER'] }
+    }
+  },
+  OverdraftLimit: {
+    type: 'object', required: ['overdraftFacility', 'updateDateTime'],
+    properties: {
+      overdraftFacility: { type: 'boolean' }, creditLine: dinero, usedAmount: dinero, availableAmount: dinero, startDate: { type: 'string', format: 'date-time' },
+      interestRate: { type: 'object', properties: { rate: { type: 'string', example: '65.00' }, rateType: { const: 'TEA' } } }, updateDateTime: { type: 'string', format: 'date-time' }
+    }
+  },
+  OverdraftTransaction: {
+    type: 'object', required: ['transactionId', 'transactionDateTime', 'creditDebitIndicator', 'amount', 'additionalEntryInformation'],
+    properties: { transactionId: { type: 'string' }, transactionDateTime: { type: 'string', format: 'date-time' }, bookingDateTime: { type: 'string', format: 'date-time' }, creditDebitIndicator: { type: 'string', enum: ['CREDIT', 'DEBIT'] }, amount: dinero, additionalEntryInformation: { type: 'string', maxLength: 255 } }
+  }
+};
+const DATA_CUENTAS = {
+  ReadAccountList: { $ref: '#/components/schemas/AccountList' },
+  ReadAccountInformation: { $ref: '#/components/schemas/Account' },
+  ReadAccountBalances: { $ref: '#/components/schemas/Balances' },
+  ReadAccountTransactions: { type: 'array', items: { $ref: '#/components/schemas/Transaction' } },
+  ReadOverdraftLimits: { $ref: '#/components/schemas/OverdraftLimit' },
+  ReadOverdraftTransactions: { type: 'array', items: { $ref: '#/components/schemas/OverdraftTransaction' } }
+};
+const sobreRS = (data) => ({ type: 'object', required: ['data', 'links', 'meta'], properties: { data, links: { $ref: '#/components/schemas/Links' }, meta: { $ref: '#/components/schemas/Meta' } } });
 
 function especificacionRS(e, v) {
   const paths = {};
   for (const r of RUTAS.filter((x) => e.tipos.includes(x.type))) {
     const id = r.type === CUENTAS ? 'accountId' : 'creditCardAccountId';
     const ruta = r.re.source.replace(/^\^/, '').replace(/\$$/, '').replace(/\\\//g, '/').replace('([^/]+)', `{${id}}`);
+    const cuentas = r.type === CUENTAS;
+    const coleccion = cuentas && ['ReadAccountList', 'ReadAccountTransactions', 'ReadOverdraftTransactions'].includes(r.action);
+    const fechas = cuentas && ['ReadAccountTransactions', 'ReadOverdraftTransactions'].includes(r.action);
+    const auth = { 'WWW-Authenticate': ref('#/components/headers/WWWAuthenticate') };
     paths[ruta] = {
       get: {
         tags: [TYPES[r.type].nombre], summary: ACTIONS[r.type][r.action], operationId: r.action,
-        description: `Habilitado por la action ${r.action} (type ${r.type}). El RS valida por introspección que el token esté activo, que su grant esté autorizado y que lo incluya; ${r.recurso ? 'que el recurso esté entre los identifier consentidos; ' : ''}y la ventana validFrom / validTo (Cap. 7.1.1, Anexo 4 · 4.6).`,
+        description: `Habilitado por la action ${r.action} (type ${r.type}). El RS valida por introspección que el token esté activo, que su grant esté autorizado y que lo incluya; ${r.recurso ? 'que el recurso esté entre los identifier consentidos; ' : ''}y la ventana validFrom / validTo (Cap. 7.1.1, Anexo 4 · 4.6). Con x-sfa-user-initiated: false, el acceso se limita a frequency (Cap. 7.1).${cuentas ? ' Cuerpos según la especificación de la API de Cuentas (SFA-API-CTA).' : ' Sin especificación técnica publicada: cuerpo de referencia del simulador.'}`,
         security: [{ mtls: [], bearer: [] }],
-        parameters: [...PARAM_FIRMA, ...(r.recurso ? [{ name: id, in: 'path', required: true, schema: { type: 'string' }, description: 'Identificador opaco obtenido del listado.', example: r.type === CUENTAS ? (e.productos.persona.find((x) => x.type === CUENTAS)?.id || 'ACC-4821') : (e.productos.persona.find((x) => x.type !== CUENTAS)?.id || 'CC-7731') }] : [])],
+        parameters: [
+          ...PARAM_FIRMA, ref('#/components/parameters/UserInitiated'), ref('#/components/parameters/Accept'),
+          ...(r.recurso ? [{ name: id, in: 'path', required: true, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Identificador opaco obtenido del listado.', example: cuentas ? (e.productos.persona.find((x) => x.type === CUENTAS)?.id || 'ACC-4821') : (e.productos.persona.find((x) => x.type !== CUENTAS)?.id || 'CC-7731') }] : []),
+          ...(fechas ? [ref('#/components/parameters/FromTransactionDate'), ref('#/components/parameters/ToTransactionDate')] : []),
+          ...(coleccion ? [ref('#/components/parameters/PageSize'), ref('#/components/parameters/Cursor')] : [])
+        ],
         responses: {
-          200: { description: 'Datos', headers: FIRMA_RESP, content: { 'application/json': { schema: { type: 'object' }, example: DATOS[r.action] } } },
-          400: err('Falta x-fapi-interaction-id u otro parámetro obligatorio', ['invalid_request']),
-          401: { ...err('Token ausente, inválido, no ligado al certificado o firma HTTP no válida', ['invalid_token', 'invalid_signature']), headers: { 'WWW-Authenticate': ref('#/components/headers/WWWAuthenticate') } },
-          403: { ...err('Operación o recurso no consentidos, fuera de vigencia o consentimiento de un solo uso ya utilizado', ['insufficient_scope']), headers: { 'WWW-Authenticate': ref('#/components/headers/WWWAuthenticate') } },
-          404: { description: 'La ruta o el método no existen.' }
+          200: { description: 'Datos', headers: FIRMA_RESP, content: { 'application/json': { schema: cuentas ? sobreRS(DATA_CUENTAS[r.action]) : { type: 'object' }, example: DATOS[r.action] } } },
+          400: err('Falta x-fapi-interaction-id o x-sfa-user-initiated, o un parámetro no tiene el formato esperado', ['invalid_request']),
+          401: { ...err('Token ausente, inválido, no ligado al certificado o firma HTTP no válida', ['invalid_token', 'invalid_signature']), headers: auth },
+          403: { ...err('Operación o recurso no consentidos, o fuera de vigencia', ['insufficient_scope']), headers: auth },
+          404: { description: 'La ruta o el método no existen.' },
+          405: { description: 'Método no admitido.', headers: { Allow: { schema: { type: 'string' }, example: 'GET' } } },
+          406: { description: 'El encabezado Accept no admite application/json.' },
+          ...(fechas ? { 422: err('Rango de fechas invertido o fuera de la profundidad histórica de 36 meses', ['invalid_date_range']) } : {}),
+          429: { description: 'Límite de consumo superado.', headers: { 'Retry-After': { schema: { type: 'integer' }, description: 'Segundos hasta poder repetir.' } } }
         }
       }
     };
   }
   return {
     openapi: '3.1.0',
-    info: { title: `SFA · Resource Server (${e.nombre})`, version: '1.0.0', description: `APIs de datos de ${e.nombre} (ficticio) según el Anexo 1 del Perfil FAPI 2.0 Perú (V3). Rutas relativas a la ruta base de cada type.` },
+    info: { title: `SFA · Resource Server (${e.nombre})`, version: '1.0.0', description: `APIs de datos de ${e.nombre} (ficticio). Rutas, actions y errores según el Anexo 1 y el Anexo 4 del Perfil de Seguridad FAPI 2.0 Perú; cuerpos de petición y respuesta de cuentas según la especificación técnica de la API de Cuentas (SFA-API-CTA, borrador 1.0.0). Rutas relativas a la ruta base de cada type.` },
     servers: [{ url: v.api }],
     tags: e.tipos.map((t) => ({ name: TYPES[t].nombre, description: t })),
     paths,
-    components: COMPONENTES_COMUNES
+    components: {
+      ...COMPONENTES_COMUNES,
+      parameters: {
+        ...COMPONENTES_COMUNES.parameters,
+        UserInitiated: { name: 'x-sfa-user-initiated', in: 'header', required: true, schema: { type: 'string', enum: ['true', 'false'] }, description: 'true si la solicitud la inicia el usuario; false si la ERD la realiza sin su intervención (limitada a frequency, Cap. 7.1).', example: 'true' },
+        Accept: { name: 'Accept', in: 'header', schema: { type: 'string' }, example: 'application/json' },
+        PageSize: { name: 'pageSize', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 }, description: 'Registros por página.' },
+        Cursor: { name: 'cursor', in: 'query', schema: { type: 'string' }, description: 'Cursor opaco tomado de los enlaces next o prev.' },
+        FromTransactionDate: { name: 'fromTransactionDate', in: 'query', schema: { type: 'string', format: 'date' }, description: 'Fecha inicial, inclusive (hora de Lima). Sin fechas: últimos 30 días.' },
+        ToTransactionDate: { name: 'toTransactionDate', in: 'query', schema: { type: 'string', format: 'date' }, description: 'Fecha final, inclusive. Profundidad histórica: 36 meses.' }
+      },
+      schemas: { ...COMPONENTES_COMUNES.schemas, ...(e.tipos.includes(CUENTAS) ? ESQUEMAS_CUENTAS : {}) }
+    }
   };
 }
 
