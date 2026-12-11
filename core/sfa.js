@@ -56,8 +56,8 @@ const PLAZO_CODIGO = 60_000;
 const PLAZO_SOLICITUD = 20 * 60_000;
 const PLAZO_FIRMAS = 24 * 3600_000;
 const VIDA_ACCESS = 600;
-// Cap. 8.6: el primer (y único) acceso de un consentimiento de un solo uso se completa en 60 min.
-const PLAZO_UNICO = 60 * 60_000;
+// Cap. 8.6: el primer (y único) acceso de un consentimiento de un solo uso se completa en 10 min (la vigencia del access token, sin refresh).
+const PLAZO_UNICO = 10 * 60_000;
 
 export const KID_ERD = 'sig-erd-2026-09';
 export const KID_AS = kidAS('andino');
@@ -214,8 +214,8 @@ const esTitular = (g, sub) => !!g && !!sub && (g.sub === sub || (g.facultados ||
 
 export function estadoGrant(g) {
   if (g && g.estado === 'Authorised' && new Date(g.validTo).getTime() < reloj.ahora()) expirar(g, 'Expirado por validTo');
-  // Cap. 8.6: vencidos los 60 min desde la primera consulta, el grant de un solo uso pasa a Expired.
-  if (g && g.estado === 'Authorised' && g.unico && reloj.ahora() > g.unico.inicio + PLAZO_UNICO) expirar(g, 'Expirado: vencieron los 60 min del uso único');
+  // Cap. 8.6: vencidos los 10 min desde la primera consulta, el grant de un solo uso pasa a Expired.
+  if (g && g.estado === 'Authorised' && g.unico && reloj.ahora() > g.unico.inicio + PLAZO_UNICO) expirar(g, 'Expirado: vencieron los 10 min del uso único');
   return g?.estado;
 }
 
@@ -1233,9 +1233,9 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
   const unico = esUnico(g.ad);
   const clave = `${ruta}?${conDatos('', q).slice(1)}`;
   if (unico) {
-    // Cap. 8.6: la primera consulta abre la ventana de 60 min del acceso único.
+    // Cap. 8.6: la primera consulta abre la ventana de 10 min del acceso único.
     if (!g.unico) g.unico = { inicio: ahora, hechas: [] };
-    ok(`Consentimiento de un solo uso: acceso abierto hace ${Math.round((ahora - g.unico.inicio) / 60_000)} min (máximo 60)`, 'Cap. 8.6', true);
+    ok(`Consentimiento de un solo uso: acceso abierto hace ${Math.round((ahora - g.unico.inicio) / 60_000)} min (máximo 10)`, 'Cap. 8.6', true);
   } else if (iniciado === 'false') {
     const o = vigentes[0];
     const duracion = periodo(o.frequency);
