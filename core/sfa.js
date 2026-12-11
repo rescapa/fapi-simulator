@@ -56,8 +56,8 @@ const PLAZO_CODIGO = 60_000;
 const PLAZO_SOLICITUD = 20 * 60_000;
 const PLAZO_FIRMAS = 24 * 3600_000;
 const VIDA_ACCESS = 600;
-// Cap. 8.6: el primer (y único) acceso de un consentimiento de un solo uso se completa en 10 min (la vigencia del access token, sin refresh).
-const PLAZO_UNICO = 10 * 60_000;
+// Cap. 8.6: el primer (y único) acceso de un consentimiento de un solo uso se completa dentro de la vigencia de su access token (sin refresh token).
+const PLAZO_UNICO = VIDA_ACCESS * 1000;
 
 export const KID_ERD = 'sig-erd-2026-09';
 export const KID_AS = kidAS('andino');
@@ -214,8 +214,8 @@ const esTitular = (g, sub) => !!g && !!sub && (g.sub === sub || (g.facultados ||
 
 export function estadoGrant(g) {
   if (g && g.estado === 'Authorised' && new Date(g.validTo).getTime() < reloj.ahora()) expirar(g, 'Expirado por validTo');
-  // Cap. 8.6: vencidos los 10 min desde la primera consulta, el grant de un solo uso pasa a Expired.
-  if (g && g.estado === 'Authorised' && g.unico && reloj.ahora() > g.unico.inicio + PLAZO_UNICO) expirar(g, 'Expirado: vencieron los 10 min del uso único');
+  // Cap. 8.6: vencido el access token del acceso único (600 s desde su emisión), el grant de un solo uso pasa a Expired.
+  if (g && g.estado === 'Authorised' && g.unico && reloj.ahora() > g.unico.inicio + PLAZO_UNICO) expirar(g, 'Expirado: venció el access token del uso único');
   return g?.estado;
 }
 
@@ -709,7 +709,11 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
   const respuesta = { access_token: at, id_token: idToken, token_type: 'Bearer', expires_in: VIDA_ACCESS };
   // Cap. 8.6: un grant de un solo uso no recibe refresh token, aunque se pida offline_access.
   const unico = !revocacion && esUnico(g.ad);
-  if (unico) ok('Grant de un solo uso: sin refresh token, aunque se pida offline_access', 'Cap. 8.6', true);
+  if (unico) {
+    ok('Grant de un solo uso: sin refresh token, aunque se pida offline_access', 'Cap. 8.6', true);
+    // Cap. 8.6: el acceso único se completa dentro de la vigencia de este access token.
+    g.unico = { inicio: reloj.ahora(), hechas: [] };
+  }
   if (scopes.includes('offline_access') && !unico) {
     const rt = b64url(aleatorio(12));
     m.as.refresh.set(rt, { grantId: g.id, clientId: cuerpo.client_id, scope: s.solicitud.scope, activo: true });
@@ -1233,9 +1237,9 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
   const unico = esUnico(g.ad);
   const clave = `${ruta}?${conDatos('', q).slice(1)}`;
   if (unico) {
-    // Cap. 8.6: la primera consulta abre la ventana de 10 min del acceso único.
+    // Cap. 8.6: la ventana del acceso único se abre al emitir el access token y dura lo que él.
     if (!g.unico) g.unico = { inicio: ahora, hechas: [] };
-    ok(`Consentimiento de un solo uso: acceso abierto hace ${Math.round((ahora - g.unico.inicio) / 60_000)} min (máximo 10)`, 'Cap. 8.6', true);
+    ok(`Consentimiento de un solo uso: access token emitido hace ${Math.round((ahora - g.unico.inicio) / 1000)} s (máximo ${VIDA_ACCESS} s)`, 'Cap. 8.6', true);
   } else if (iniciado === 'false') {
     const o = vigentes[0];
     const duracion = periodo(o.frequency);
