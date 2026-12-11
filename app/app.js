@@ -337,10 +337,13 @@ function mostrarFallo(e) {
   $('#paso-info').insertAdjacentHTML('beforeend', `<div class="aviso bad" role="alert">${icono('alerta')}<div><p class="aviso-titulo">Algo falló en la simulación</p><p>Prueba a reiniciar el flujo.</p></div></div>`);
 }
 
+// Cuenta las tareas en curso: un arranque que termina no libera la barra si otro sigue preparándose.
+let tareas = 0;
 async function conOcupado(f) {
+  tareas++;
   estado.ocupado = true;
   marcarOcupado();
-  try { await f(); } catch (e) { mostrarFallo(e); } finally { estado.ocupado = false; marcarOcupado(); }
+  try { await f(); } catch (e) { mostrarFallo(e); } finally { tareas--; estado.ocupado = tareas > 0; marcarOcupado(); }
 }
 
 // ---------- Portada ----------
@@ -502,8 +505,11 @@ async function arrancar(flujoId, escenario = 'normal') {
   $('#portada').hidden = true;
   renderFlujos();
   $('#movil').innerHTML = '<div class="movil cargando"><p>Preparando claves y participantes…</p></div>';
-  estado.sim = new Simulacion(estado.flujo, estado.escenario, origenElegido());
-  await conOcupado(() => estado.sim.iniciar());
+  const sim = new Simulacion(estado.flujo, estado.escenario, origenElegido());
+  estado.sim = sim;
+  await conOcupado(() => sim.iniciar());
+  // Si mientras se preparaba se eligió otra opción (lento con las entidades en la nube), este arranque ya no pinta.
+  if (estado.sim !== sim) return;
   renderPaso();
   programar();
 }
