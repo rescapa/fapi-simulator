@@ -219,6 +219,19 @@ export function estadoGrant(g) {
   return g?.estado;
 }
 
+// Cap. 8.6 · aviso interno de la EPD (RS → AS): el RS informa de cada consulta del acceso único que ha servido
+// hasta su última página. El AS lleva la cuenta y, completado el recorrido, pasa el grant a Expired, con lo que
+// la introspección deja de dar el access token por activo. No es una API entre participantes.
+export function avisoConsumo(m, grantId, consulta) {
+  const g = m.as.grants.get(grantId);
+  if (!g || !g.unico || g.estado !== 'Authorised') return null;
+  g.unico.pendientes ??= recorridoUnico(g);
+  if (g.unico.pendientes.includes(consulta) && !g.unico.hechas.includes(consulta)) g.unico.hechas.push(consulta);
+  const faltan = g.unico.pendientes.filter((k) => !g.unico.hechas.includes(k));
+  if (!faltan.length) expirar(g, 'Expirado: uso único completado (aviso interno del RS)');
+  return { hechas: g.unico.hechas.length, total: g.unico.pendientes.length, completado: !faltan.length };
+}
+
 function expirar(g, evento) {
   g.estado = 'Expired';
   g.historial.push({ hora: reloj.ahora(), evento, tipo: 'expired', canal: 'AS' });
@@ -711,8 +724,10 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
   const unico = !revocacion && esUnico(g.ad);
   if (unico) {
     ok('Grant de un solo uso: sin refresh token, aunque se pida offline_access', 'Cap. 8.6', true);
-    // Cap. 8.6: el acceso único se completa dentro de la vigencia de este access token.
-    g.unico = { inicio: reloj.ahora(), hechas: [] };
+    // Cap. 8.6: el acceso único se completa dentro de la vigencia de este access token. El AS, que custodia
+    // el grant, fija aquí la lista de consultas del recorrido; el RS le avisará de cada una que complete.
+    g.unico = { inicio: reloj.ahora(), pendientes: recorridoUnico(g), hechas: [] };
+    ok(`AS: recorrido del acceso único registrado (${g.unico.pendientes.length} consultas: cada action por cada identifier, hasta la última página)`, 'Cap. 8.6', true);
   }
   if (scopes.includes('offline_access') && !unico) {
     const rt = b64url(aleatorio(12));
@@ -1255,16 +1270,17 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
 
   const cuerpo = datos(m, g, url, ruta, q, c, [...new Set(vigentes.flatMap((o) => o.identifier))]);
   if (unico) {
-    // Cuenta como hecha cuando se llega a la última página (sin enlace next).
-    if (!cuerpo.links?.next) {
-      const hecha = `${regla.action}|${regla.recurso ? coincidencia[regla.recurso] : '*'}`;
-      if (!g.unico.hechas.includes(hecha)) g.unico.hechas.push(hecha);
-    }
-    const faltan = recorridoUnico(g).filter((k) => !g.unico.hechas.includes(k));
-    ok(`Recorrido del acceso único: ${g.unico.hechas.length} de ${g.unico.hechas.length + faltan.length} consultas`, 'Cap. 8.6', true);
-    if (!faltan.length) {
-      expirar(g, 'Expirado: uso único completado');
-      ok('Acceso único completado: el AS pasa el grant a Expired y rechaza todo acceso posterior', 'Cap. 8.6', true);
+    // Una consulta se completa al servir su última página (sin enlace next), con los parámetros que haya elegido
+    // la ERD (p. ej., el rango de fechas de los movimientos): el RS avisa al AS.
+    if (cuerpo.links?.next) {
+      ok('Acceso único: página intermedia; el RS avisará al AS al servir la última', 'Cap. 8.6', true);
+    } else {
+      const consulta = `${regla.action}|${regla.recurso ? coincidencia[regla.recurso] : '*'}`;
+      const r = avisoConsumo(m, g.id, consulta);
+      if (r) {
+        ok(`Aviso interno RS → AS: consulta ${consulta.replace('|*', '').replace('|', ' de ')} completada (${r.hechas} de ${r.total})`, 'Cap. 8.6', true);
+        if (r.completado) ok('Recorrido completado: el AS pasa el grant a Expired y la introspección deja de dar el token por activo; esta respuesta se entrega', 'Cap. 8.6', true);
+      }
     }
   }
   return cerrar({ estado: 200, cuerpo });
