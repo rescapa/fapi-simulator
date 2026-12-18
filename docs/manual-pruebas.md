@@ -117,6 +117,7 @@ La consola no simula la actuación conjunta: estos casos se hacen en el simulado
 | P-09 | A | Una firma después del vencimiento. | No reabre la solicitud: sigue en `Expired`. |
 | P-10 | A | Firmas completas, pero 24 h sin canjear. | `Expired`, sin `code` ni grant. |
 | P-11 | A | `pre_grant_id` inexistente o de otro cliente. | `404 invalid_request` «Solicitud no encontrada.» |
+| P-12 | S | Escenarios normal y «Un apoderado rechaza la firma»: en el paso «Finanzia consulta el resultado», mira el móvil de Lucía antes de pulsar «Consultar el estado». Después, púlsalo. | Antes: aviso «Estado sin actualizar» (la entidad no avisa a Finanzia) y, bajo «Estado en la consulta anterior», `AwaitingAuthorisation` con la hora de esa consulta, que no cambia aunque avance el reloj. Después: `Authorised` con canje y datos, o `Rejected` con «La empresa no autorizó el acceso». |
 
 ## 8. Eventos (Anexo 12 · V.5)
 
@@ -183,6 +184,17 @@ También se ejecutó el rechazo con los dos móviles. Lucía firmó en el primer
 Hasta que se pulsa «Consultar el estado», el móvil de Lucía sigue mostrando `AwaitingAuthorisation`, el resultado de la última consulta de Finanzia, con el aviso «Estado sin actualizar» y la hora de esa consulta. Es lo esperado: la entidad no avisa a la ERD cuando se resuelven las firmas, y Finanzia solo conoce el estado al consultar `/pre-grants`.
 
 En el primer intento, el móvil de Lucía no pasó a la consulta. Realtime no reenvía los avisos que se pierden con la pantalla bloqueada o sin red. Desde 8b0610b, mientras espera, la página también lee las acciones pendientes: al suscribirse, al volver a primer plano, al recuperar la red y cada 10 s. Para comprobarlo, bloquea el móvil de Lucía mientras Jorge firma o rechaza: al desbloquearlo pasa a la consulta en 10 s como mucho.
+
+### 9.4 Aviso de estado sin actualizar en el simulador publicado (2026-12-19)
+
+Se comprobó P-12 (commit 135816d) en el simulador publicado, con Jorge simulado en la misma pantalla:
+
+| Escenario | Entidades en el navegador | Entidades en la nube |
+|---|---|---|
+| Normal: Jorge firma | OK | OK |
+| «Un apoderado rechaza la firma» | OK | OK |
+
+En las cuatro ejecuciones, el aviso y la hora de la consulta anterior aparecen antes de pulsar «Consultar el estado», el resultado posterior es el esperado y no hay errores en la página.
 
 ## 10. Interpretaciones aplicadas
 
