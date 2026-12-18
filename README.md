@@ -195,7 +195,7 @@ app/apis/             consola de APIs:
   postman.js            colección y entorno de Postman de referencia
   apis.css              estilos de la consola
 prototipos/           galerías de prototipos (solo en local, fuera del repositorio y de GitHub Pages)
-docs/                 propuesta de prototipos
+docs/                 propuesta de prototipos y manual de pruebas del Anexo 12 (manual-pruebas.md)
 ```
 
 ## Pendiente
