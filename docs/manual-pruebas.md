@@ -131,6 +131,23 @@ La suite de regresión del simulador ejecuta todos los casos marcados como **A**
 
 Las pruebas de interfaz, en local y en la nube, recorren las opciones de la portada y los pasos de la consola. La firma remota recorre la firma y el rechazo desde un segundo dispositivo con `firma.html`.
 
+### 9.1 Ejecución en la nube (2026-12-18)
+
+Se ejecutó todo el manual contra el simulador publicado, con las entidades en la Edge Function `banco`.
+
+- **Suite en la nube.** La suite corre dentro de la página publicada en modo nube. Cada operación del AS y del RS va a la Edge Function por la misma fachada que usa la app (`core/banco.js`). El desfase del reloj simulado viaja con cada llamada, así que los casos de calendario y de plazos también se ejecutan en la nube.
+- **Comprobaciones de la interfaz.** La prueba de interfaz comprueba que cada paso termina sin errores. Los valores concretos de cada caso los comprueba la suite, con las mismas operaciones.
+
+| Ejecución | Casos del manual | Resultado |
+|---|---|---|
+| Suite de regresión en la nube | Todos los **A**, más las comprobaciones de detalle de F, M, T, E, Q, P y V | 87/87 |
+| Interfaz en modo nube | Los **S**: todas las opciones y escenarios de error, incluidos `conjunta/normal`, `firma-rechazada` y `firmas-vencidas`. También el recorrido de la consola (metadatos, PAR, autorización, canje, cuentas, saldos, movimientos, Grant Management y acceso automático repetido) | 40 OK, sin errores de página |
+| Firma desde un segundo dispositivo | P-03 y P-04: Jorge firma en `firma.html`. Finanzia pasa sola a `/pre-grants` por Realtime, recibe `Authorised`, canjea y obtiene los datos de la empresa | OK |
+| Rechazo desde un segundo dispositivo | P-07: Jorge rechaza. `/pre-grants` responde `Rejected` y Finanzia muestra el mensaje | OK |
+| JWKS de la función | M-05: la respuesta no lleva firma | OK |
+
+Diferencia conocida del modo nube: en V-01 el acuse `202` del evento llega **sin firma**. La clave de Finanzia vive en el navegador, como se explica en el README. El resto del SET se cumple igual que en local: `typ`, `sub_id` opaco, `client_id` e `initiating_entity: user`.
+
 ## 10. Interpretaciones aplicadas
 
 Si la SBS aclara alguno de estos puntos, hay que revisar los casos afectados:
