@@ -174,7 +174,15 @@ Se ejecutó a mano la actuación conjunta del §7 con dos móviles físicos y la
 | P-03: el móvil de Lucía pasa solo a la consulta de `/pre-grants` (Realtime) y recibe `Authorised` | OK |
 | P-04: canje del código, grant creado y datos de la empresa | OK |
 
-El rechazo desde un móvil real (P-07) no se ejecutó con dos móviles. Está cubierto con dos dispositivos simulados en §9.1.
+También se ejecutó el rechazo con los dos móviles. Lucía firmó en el primer móvil y pulsó «Firmar desde un móvil real». En el segundo, Jorge abrió el enlace, se autenticó y rechazó.
+
+| Casos | Resultado |
+|---|---|
+| P-07: el móvil de Lucía pasa solo a la consulta de `/pre-grants`. Al pulsar «Consultar el estado» recibe `Rejected` y el mensaje de que la empresa no autorizó el acceso | OK |
+
+Hasta que se pulsa «Consultar el estado», el móvil de Lucía sigue mostrando `AwaitingAuthorisation`, el resultado de la última consulta de Finanzia. Es lo esperado: la entidad no avisa a la ERD cuando se resuelven las firmas, y Finanzia solo conoce el estado al consultar `/pre-grants`.
+
+En el primer intento, el móvil de Lucía no pasó a la consulta. Realtime no reenvía los avisos que se pierden con la pantalla bloqueada o sin red. Desde 8b0610b, mientras espera, la página también lee las acciones pendientes: al suscribirse, al volver a primer plano, al recuperar la red y cada 10 s. Para comprobarlo, bloquea el móvil de Lucía mientras Jorge firma o rechaza: al desbloquearlo pasa a la consulta en 10 s como mucho.
 
 ## 10. Interpretaciones aplicadas
 
