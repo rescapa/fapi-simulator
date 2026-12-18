@@ -180,7 +180,7 @@ También se ejecutó el rechazo con los dos móviles. Lucía firmó en el primer
 |---|---|
 | P-07: el móvil de Lucía pasa solo a la consulta de `/pre-grants`. Al pulsar «Consultar el estado» recibe `Rejected` y el mensaje de que la empresa no autorizó el acceso | OK |
 
-Hasta que se pulsa «Consultar el estado», el móvil de Lucía sigue mostrando `AwaitingAuthorisation`, el resultado de la última consulta de Finanzia. Es lo esperado: la entidad no avisa a la ERD cuando se resuelven las firmas, y Finanzia solo conoce el estado al consultar `/pre-grants`.
+Hasta que se pulsa «Consultar el estado», el móvil de Lucía sigue mostrando `AwaitingAuthorisation`, el resultado de la última consulta de Finanzia, con el aviso «Estado sin actualizar» y la hora de esa consulta. Es lo esperado: la entidad no avisa a la ERD cuando se resuelven las firmas, y Finanzia solo conoce el estado al consultar `/pre-grants`.
 
 En el primer intento, el móvil de Lucía no pasó a la consulta. Realtime no reenvía los avisos que se pierden con la pantalla bloqueada o sin red. Desde 8b0610b, mientras espera, la página también lee las acciones pendientes: al suscribirse, al volver a primer plano, al recuperar la red y cada 10 s. Para comprobarlo, bloquea el móvil de Lucía mientras Jorge firma o rechaza: al desbloquearlo pasa a la consulta en 10 s como mucho.
 

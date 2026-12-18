@@ -110,7 +110,7 @@ async function cerrarAutorizacion(ctx, jarm, { destino = 'tokens', despues } = {
   const j = await E.recibirJARM(ctx, jarm);
   // Anexo 12 · II.9: faltan firmas. Finanzia guarda el sfa_pre_grant_id y consulta el estado de la solicitud.
   if (j.pendiente) {
-    const r = await E.consultarPreGrant(ctx);
+    const r = await consultarEstado(ctx);
     if (r.estado !== 200) return errorERD(ctx, 'No pudimos consultar la solicitud', `${B(ctx)} no respondió a la consulta del estado. Inténtalo más tarde.`, r);
     return 'firmas';
   }
@@ -548,13 +548,25 @@ const sesionDe = (ctx) => ctx.m.as.sesiones.get(ctx.sesionId);
 const ESTADO_PRE_GRANT = {
   AwaitingAuthorisation: ['warn', 'Faltan firmas'], Authorised: ['ok', 'Firmas completas'], Rejected: ['bad', 'Rechazada'], Expired: ['bad', 'Caducada']
 };
-function pantallaLucia(ctx, pie = '') {
+// Finanzia guarda la hora de cada consulta: la pantalla muestra cuándo preguntó, no la hora actual.
+async function consultarEstado(ctx) {
+  const r = await E.consultarPreGrant(ctx);
+  if (r.estado === 200) ctx.preGrantConsultado = reloj.ahora();
+  return r;
+}
+
+// porConsultar: el paso en que Finanzia debe volver a preguntar. La entidad no le avisa cuando los
+// apoderados firman o rechazan, así que el estado mostrado es el de la consulta anterior.
+function pantallaLucia(ctx, pie = '', { porConsultar = false } = {}) {
   const pg = ctx.preGrant || {};
   const [tono, texto] = ESTADO_PRE_GRANT[pg.status] || ['warn', 'Pendiente'];
+  const anterior = porConsultar && pg.status === 'AwaitingAuthorisation';
   return movil({
     titulo: 'Solicitud en curso', sub: `${EMPRESA} · ${B(ctx)}`,
-    cuerpo: `${aviso('warn', 'usuarios', 'Faltan firmas de la empresa', `${B(ctx)} pide la firma de más apoderados. Finanzia no sabe quiénes ni cuántos faltan.`)}
-      ${bloque('Estado según la última consulta', `<p><span class="tag ${tono}">${texto}</span> · ${pg.status || ''}</p><p class="dim">Consultado a las ${hora(reloj.ahora())}</p>`)}
+    cuerpo: `${anterior
+      ? aviso('', 'reiniciar', 'Estado sin actualizar', `${B(ctx)} no avisa a Finanzia cuando los apoderados firman o rechazan. Pulsa «Consultar el estado» para preguntarle.`)
+      : aviso('warn', 'usuarios', 'Faltan firmas de la empresa', `${B(ctx)} pide la firma de más apoderados. Finanzia no sabe quiénes ni cuántos faltan.`)}
+      ${bloque(anterior ? 'Estado en la consulta anterior' : 'Estado según la última consulta', `<p><span class="tag ${tono}">${texto}</span> · ${pg.status || ''}</p><p class="dim">Consultado a las ${hora(ctx.preGrantConsultado ?? reloj.ahora())}</p>`)}
       ${pg.status === 'AwaitingAuthorisation' ? aviso('', 'reloj', '', `Plazo de firmas: ${cuentaAtras(new Date(pg.expires_at).getTime())}`) : ''}
       ${aviso('', 'info', '', 'Finanzia no recibirá datos hasta que firmen los apoderados necesarios.')}`,
     pie
@@ -718,11 +730,11 @@ const pasosConjunta = {
       'firmas-vencidas': 'Finanzia recibe Expired: la solicitud caducó y habría que iniciar otra. No hay grant.'
     }[ctx.m.escenario] || `Finanzia recibe Authorised con el código y lo canjea con el code_verifier y el redirect_uri de la solicitud original. En ese momento ${B(ctx)} crea el grant y le asigna el grant_id. El ID Token es de Lucía, que inició la solicitud.`),
     refs: ['Cap. 8.8', 'Anexo 12 · II.9'], principal: 'consultar',
-    pantalla: (ctx) => pantallaLucia(ctx, btn('Consultar el estado', 'consultar', { ico: 'reiniciar' })),
+    pantalla: (ctx) => pantallaLucia(ctx, btn('Consultar el estado', 'consultar', { ico: 'reiniciar' }), { porConsultar: true }),
     pantallaEspera: pantallaJorgeReposo,
     acciones: {
       consultar: async (ctx) => {
-        const r = await E.consultarPreGrant(ctx);
+        const r = await consultarEstado(ctx);
         if (r.estado !== 200) return errorERD(ctx, 'No pudimos consultar la solicitud', `${B(ctx)} no respondió a la consulta del estado. Inténtalo más tarde.`, r);
         const { status, code } = r.cuerpo;
         if (status === 'Rejected') return errorERD(ctx, 'La empresa no autorizó el acceso', `Uno de los apoderados de ${EMPRESA} rechazó la solicitud. No se ha compartido ningún dato.`, r);
