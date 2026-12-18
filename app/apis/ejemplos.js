@@ -103,7 +103,7 @@ function rsBase(endpoint) {
     e(405, '', 'Método no admitido', 'El método HTTP no está definido para la ruta; la respuesta incluye el encabezado Allow.', { cabeceras: { Allow: 'GET' } }),
     e(406, '', 'Formato no aceptable', 'El encabezado Accept no admite application/json.'),
     ...(movimientos ? [e(422, 'invalid_date_range', 'Error de negocio', 'El rango de fechas está invertido o excede la profundidad histórica de 36 meses (API de Cuentas, numeral 5.4).', { detalle: 'El rango está invertido o excede la profundidad histórica de 36 meses' })] : []),
-    e(429, 'frequency_exceeded', 'Frecuencia autorizada superada', 'Acceso no iniciado por el usuario (x-sfa-user-initiated: false) que repite una consulta dentro del periodo de frequency (Cap. 7.1 y 8.6); la respuesta incluye Retry-After.', { cabeceras: { 'Retry-After': '86400' } })
+    e(429, 'frequency_exceeded', 'Frecuencia autorizada superada', 'Acceso no iniciado por el usuario (x-sfa-user-initiated: false) cuando el acceso del periodo de frequency ya se completó o pasaron 60 min desde su inicio (Cap. 7.1; Anexo 12 · IV.6). Retry-After: segundos hasta el inicio del periodo siguiente.', { cabeceras: { 'Retry-After': '86400' } })
   ];
 }
 
@@ -114,13 +114,13 @@ const porEndpoint = () => ({
   ],
   'as-metadata': [ok(200, 'Metadata', {
     issuer: v.issuer, authorization_endpoint: `${v.issuer}/authorize`, pushed_authorization_request_endpoint: `${v.issuer}/par`, token_endpoint: `${v.issuer}/token`,
-    grant_management_endpoint: `${v.issuer}/grants`, grant_management_actions_supported: ['query', 'revoke', 'create', 'merge', 'replace'], grant_management_action_required: false, jwks_uri: v.jwks_uri,
+    grant_management_endpoint: `${v.issuer}/grants`, sfa_pre_grant_endpoint: `${v.issuer}/pre-grants`, grant_management_actions_supported: ['query', 'revoke', 'create', 'merge', 'replace'], grant_management_action_required: false, jwks_uri: v.jwks_uri,
     require_pushed_authorization_requests: true, require_signed_request_object: true, authorization_response_iss_parameter_supported: true,
     scopes_supported: ['openid', 'offline_access', 'grant_management_query', 'grant_management_revoke'], grant_types_supported: ['authorization_code', 'refresh_token'],
     response_types_supported: ['code'], response_modes_supported: ['jwt'], token_endpoint_auth_methods_supported: ['tls_client_auth'],
     tls_client_certificate_bound_access_tokens: true, code_challenge_methods_supported: ['S256'], authorization_details_types_supported: ent.tipos,
     acr_values_supported: ['urn:sfa:pe:acr:reforzada'], claims_supported: ['iss', 'sub', 'aud', 'exp', 'iat', 'auth_time', 'nonce', 'acr', 'amr'], claims_parameter_supported: false, subject_types_supported: ['public'],
-    mtls_endpoint_aliases: { pushed_authorization_request_endpoint: `${v.mtls}/par`, token_endpoint: `${v.mtls}/token`, grant_management_endpoint: `${v.mtls}/grants` }
+    mtls_endpoint_aliases: { pushed_authorization_request_endpoint: `${v.mtls}/par`, token_endpoint: `${v.mtls}/token`, grant_management_endpoint: `${v.mtls}/grants`, sfa_pre_grant_endpoint: `${v.mtls}/pre-grants` }
   })],
   'as-jwks': [ok(200, 'JWKS', { keys: [{ kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0', alg: 'ES256', kid: kidAS(ent.clave), use: 'sig' }] })],
   'as-par': [

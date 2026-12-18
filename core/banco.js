@@ -6,7 +6,7 @@ import { importarClave, exportarPublica, exportarPrivada } from './cripto.js';
 
 const OPERACIONES = [
   'par', 'autorizar', 'autenticar', 'decidir', 'token', 'llamarRS', 'consultarGrant', 'revocarGrant', 'listarGrants', 'historialGrant',
-  'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar',
+  'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar', 'consultarPreGrant',
   'accederBancaEPD', 'consultarDesdeEPD', 'revocarDesdeEPD', 'sembrarOtrasERD', 'olvidarUltimo', 'elegirEntidad'
 ];
 

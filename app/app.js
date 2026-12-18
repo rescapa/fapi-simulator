@@ -309,7 +309,7 @@ function recibirRemoto(sim, fila) {
     await conOcupado(async () => {
       importarEntradas(fila.entradas);
       await refrescar(sim.m);
-      if (fila.resultado?.jarm && sim.tieneAccion('remoto')) await sim.ejecutar('remoto', fila.resultado, true);
+      if ((fila.resultado?.jarm || fila.resultado?.preGrant) && sim.tieneAccion('remoto')) await sim.ejecutar('remoto', fila.resultado, true);
     });
     renderPaso();
     programar();

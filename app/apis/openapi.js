@@ -130,7 +130,7 @@ const ejemplosToken = (v) => ({
 
 // ---------- Authorization Server ----------
 function especificacionAS(e, v) {
-  const tags = ['Descubrimiento', 'Autorización', 'Grant Management'];
+  const tags = ['Descubrimiento', 'Autorización', 'Grant Management', 'Actuación conjunta'];
   const servidorMTLS = [{ url: v.mtls, description: 'Endpoints mTLS (mtls_endpoint_aliases)' }];
   const ad = {
     type: 'object', required: ['type', 'actions', 'purpose', 'recurringIndicator', 'validTo'],
@@ -139,7 +139,7 @@ function especificacionAS(e, v) {
       actions: { type: 'array', items: { type: 'string' }, description: 'Catálogo de actions del type; la de listado es obligatoria (Anexo 1 · 4).' },
       purpose: { type: 'object', required: ['code', 'detail'], properties: { code: { type: 'string', enum: Object.keys(FINALIDADES) }, detail: { type: 'string', description: 'Texto literal que la EPD muestra a la usuaria; sin HTML ni URL.' } } },
       recurringIndicator: { type: 'boolean' },
-      frequency: { type: 'string', description: 'Obligatoria si recurringIndicator es true (RRULE: FREQ=…).', example: 'FREQ=WEEKLY;INTERVAL=1' },
+      frequency: { type: 'string', pattern: '^FREQ=(SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(;INTERVAL=([1-9][0-9]{0,3}))?$', description: 'Obligatoria si recurringIndicator es true; no se admite si es false. Solo FREQ e INTERVAL (1 a 9999) de RFC 5545. Limita los accesos no iniciados por el usuario a uno por periodo calendario, en hora de Lima, contado desde la unidad que contiene validFrom (Anexo 12 · IV.6).', example: 'FREQ=WEEKLY;INTERVAL=1' },
       validFrom: { type: 'string', format: 'date-time' },
       validTo: { type: 'string', format: 'date-time', description: 'No puede superar la vigencia máxima de la finalidad (Anexo 1 · 5).' },
       identifier: { type: 'array', items: { type: 'string' }, description: 'Solo en las respuestas: productos elegidos por la usuaria. No se admite en la solicitud.' }
@@ -222,6 +222,23 @@ function especificacionAS(e, v) {
           responses: { 204: { description: 'Revocado (o ya en estado final)', headers: FIRMA_RESP }, 401: err('Token o firma HTTP no válidos', ['invalid_token', 'invalid_signature']), 403: err('Falta el scope o el token es de otro grant', ['insufficient_scope']), 404: err('No existe o no es de este cliente y usuario.', ['invalid_grant_id']) }
         }
       },
+      '/pre-grants/{pre_grant_id}': {
+        parameters: [ref('#/components/parameters/PreGrantId'), { name: 'client_id', in: 'query', required: true, schema: { type: 'string' }, example: v.client_id, description: 'client_id de la aplicación que envió la solicitud.' }],
+        get: {
+          tags: ['Actuación conjunta'], summary: 'Consultar una solicitud pendiente de firmas',
+          description: 'Extensión del SFA para la actuación conjunta (Cap. 8.8; Anexo 12 · II.9). Si faltan firmas, la respuesta de autorización (JARM) trae error sfa_authorization_pending y sfa_pre_grant_id. Mientras tanto no existe grant ni grant_id y no se emite ningún token. Cuando el estado es Authorised, la respuesta incluye un código de un solo uso (60 s) que la ERD canjea en /token con el code_verifier y el redirect_uri de la solicitud original; en ese momento la EPD crea el grant. Cada consulta en Authorised devuelve un código nuevo e invalida el anterior. La respuesta no identifica a los firmantes ni dice cuántas firmas faltan. Sin access token: mTLS y firma HTTP.',
+          security: [{ mtls: [] }], parameters: PARAM_FIRMA,
+          responses: {
+            200: { description: 'Estado de la solicitud', headers: FIRMA_RESP, content: { 'application/json': { schema: ref('#/components/schemas/PreGrantResponse'), examples: {
+              pendiente: { summary: 'Faltan firmas', value: { pre_grant_id: 'pgr_2f6b1c9e-8a47-4d03-b5e1-7c9d0a3e4f21', status: 'AwaitingAuthorisation', created_at: '2026-12-01T15:02:11Z', expires_at: '2026-12-02T15:02:11Z' } },
+              completada: { summary: 'Firmas completas, con el código para canjear', value: { pre_grant_id: 'pgr_2f6b1c9e-8a47-4d03-b5e1-7c9d0a3e4f21', status: 'Authorised', created_at: '2026-12-01T15:02:11Z', expires_at: '2026-12-02T17:40:00Z', code: 'Yzk5ZDczMzRlNDEwY' } },
+              rechazada: { summary: 'Un firmante rechazó', value: { pre_grant_id: 'pgr_2f6b1c9e-8a47-4d03-b5e1-7c9d0a3e4f21', status: 'Rejected', created_at: '2026-12-01T15:02:11Z', expires_at: '2026-12-02T15:02:11Z' } }
+            } } } },
+            401: err('Cliente o firma HTTP no válidos', ['invalid_client', 'invalid_signature']),
+            404: { description: 'La solicitud no existe o no pertenece a la aplicación (misma respuesta en ambos casos).', content: { 'application/json': { schema: ref('#/components/schemas/Error'), example: { error: 'invalid_request', error_description: 'Solicitud no encontrada.' } } } }
+          }
+        }
+      },
       '/grants/{grant_id}/history': {
         parameters: [ref('#/components/parameters/GrantId')],
         get: {
@@ -236,6 +253,7 @@ function especificacionAS(e, v) {
       parameters: {
         ...COMPONENTES_COMUNES.parameters,
         GrantId: { name: 'grant_id', in: 'path', required: true, schema: { type: 'string' }, example: 'grt_7c3e9a1f-2b4d-4e8a-9f01-5d6c7b8a9e0f' },
+        PreGrantId: { name: 'pre_grant_id', in: 'path', required: true, schema: { type: 'string' }, description: 'Recibido en el claim sfa_pre_grant_id de la respuesta de autorización. No es un grant_id.', example: 'pgr_2f6b1c9e-8a47-4d03-b5e1-7c9d0a3e4f21' },
         Page: { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, example: 1 },
         PageSize: { name: 'page-size', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 }, example: 25 },
         Status: { name: 'status', in: 'query', schema: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] }, example: 'Authorised' }
@@ -266,6 +284,16 @@ function especificacionAS(e, v) {
         PARResponse: { type: 'object', properties: { request_uri: { type: 'string' }, expires_in: { type: 'integer', example: 90 } } },
         TokenCode: { type: 'object', required: ['grant_type', 'code', 'redirect_uri', 'code_verifier', 'client_id'], properties: { grant_type: { const: 'authorization_code' }, code: { type: 'string', example: 'SplxlOBeZQQYbYS6WxSbIA' }, redirect_uri: { type: 'string', example: v.redirect_uri }, code_verifier: { type: 'string', example: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk' }, client_id: { type: 'string', example: v.client_id } } },
         TokenRefresh: { type: 'object', required: ['grant_type', 'refresh_token', 'client_id'], properties: { grant_type: { const: 'refresh_token' }, refresh_token: { type: 'string', example: '8xLOxBtZp8' }, client_id: { type: 'string', example: v.client_id } } },
+        PreGrantResponse: {
+          type: 'object', required: ['pre_grant_id', 'status', 'created_at', 'expires_at'], description: 'Estado de una solicitud pendiente de firmas. Sin datos de los firmantes ni de los recursos (Anexo 12 · II.9.2).',
+          properties: {
+            pre_grant_id: { type: 'string' },
+            status: { type: 'string', enum: ['AwaitingAuthorisation', 'Authorised', 'Rejected', 'Expired'], description: 'AwaitingAuthorisation: faltan firmas. Authorised: firmas completas. Rejected: un firmante rechazó. Expired: venció el plazo de firmas o el de canje, o un firmante perdió sus facultades. No son estados de un grant.' },
+            created_at: { type: 'string', format: 'date-time', description: 'Momento en que el usuario que inició la solicitud la confirmó (UTC).' },
+            expires_at: { type: 'string', format: 'date-time', description: 'En AwaitingAuthorisation, fin del plazo de firmas (24 h). En Authorised, fin del plazo para canjear el código (24 h).' },
+            code: { type: 'string', description: 'Solo en Authorised y mientras no se hayan emitido tokens: código de un solo uso, 60 s.' }
+          }
+        },
         TokenResponse: { type: 'object', required: ['access_token', 'token_type', 'expires_in', 'grant_id'], description: 'grant_id en toda respuesta; authorization_details salvo en la revocación; id_token solo en el canje del código (Anexo 12 · II.7.3).', properties: { access_token: { type: 'string' }, id_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer', example: 600 }, refresh_token: { type: 'string', description: 'Solo con offline_access y si el grant no es de un solo uso (Cap. 8.6).' }, grant_id: { type: 'string' }, authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } },
         GrantResumen: { type: 'object', properties: { grant_id: { type: 'string' }, status: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] }, created_at: { type: 'string', format: 'date-time' }, validTo: { type: 'string', format: 'date-time' } } },
         Grant: { allOf: [ref('#/components/schemas/GrantResumen'), { type: 'object', properties: { authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } }] },

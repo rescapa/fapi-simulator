@@ -35,7 +35,7 @@ const MAX_DESFASE = 400 * 86400_000;
 // Operaciones del propietario: las mismas de core/banco.js.
 const PROPIETARIO = new Set([
   'par', 'autorizar', 'autenticar', 'decidir', 'token', 'llamarRS', 'consultarGrant', 'revocarGrant', 'listarGrants', 'historialGrant',
-  'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar',
+  'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar', 'consultarPreGrant',
   'accederBancaEPD', 'consultarDesdeEPD', 'revocarDesdeEPD', 'sembrarOtrasERD', 'olvidarUltimo',
   'elegirEntidad', 'estado', 'invitar', 'guardar', 'copiar', 'combinar'
 ]);
@@ -196,7 +196,7 @@ async function operar(uid, { op, mundo, args = [], desfase, invitacion }) {
       }
       case 'firmante:firmar':
         completo = await S.firmar(m, sid, FIRMANTE.nombre);
-        resultado = { firmado: !completo.resuelta, completa: !!completo.jarm && !completo.pendiente, resuelta: !!completo.resuelta };
+        resultado = { firmado: !completo.resuelta, completa: completo.preGrant === 'Authorised', resuelta: !!completo.resuelta };
         break;
       case 'firmante:rechazar':
         completo = await S.rechazarFirma(m, sid, FIRMANTE.nombre);

@@ -44,7 +44,7 @@ export function elegirEntidad(m, clave) {
   return { banco: clave };
 }
 
-const NOTA_CONJUNTA = 'No normado: el perfil no define cómo llega esta respuesta al navegador de quien inició la solicitud tras una firma asíncrona (pueden pasar hasta 24 h). El simulador supone que su sesión sigue abierta.';
+const NOTA_CONJUNTA = 'Anexo 12 · II.9: faltan firmas. La EPD responde ya a la ERD con sfa_authorization_pending y sfa_pre_grant_id; la ERD consultará el resultado y el código en GET /pre-grants/{pre_grant_id}.';
 
 export const FIRMANTES = ['Lucía Ramos', 'Jorge Paz', 'Ana Quispe'];
 export const REGLA_FIRMAS = { requeridas: 2, de: 3 };
@@ -55,6 +55,10 @@ const PLAZO_REQUEST_URI = 90_000;
 const PLAZO_CODIGO = 60_000;
 const PLAZO_SOLICITUD = 20 * 60_000;
 const PLAZO_FIRMAS = 24 * 3600_000;
+// Anexo 12 · II.9.2: completadas las firmas, la ERD dispone de 24 h para canjear el código.
+const PLAZO_CANJE_CONJUNTA = 24 * 3600_000;
+// Anexo 12 · IV.6: un acceso no iniciado por el usuario puede repetir consultas hasta 60 min tras su inicio (o hasta el fin del periodo).
+const VENTANA_ACCESO = 60 * 60_000;
 const VIDA_ACCESS = 600;
 // Cap. 8.6: el primer (y único) acceso de un consentimiento de un solo uso se completa dentro de la vigencia de su access token (sin refresh token).
 const PLAZO_UNICO = VIDA_ACCESS * 1000;
@@ -114,7 +118,7 @@ export async function crearMundo(escenario = 'normal', opciones = {}, k = null) 
     as: {
       clientes: { [ERD.clientId]: { redirectUris: [ERD.redirectUri], tipos: [CUENTAS, TARJETAS], participante: ERD.id } },
       par: new Map(), sesiones: new Map(), codigos: new Map(), grants: new Map(),
-      access: new Map(), refresh: new Map(), jtis: new Set()
+      access: new Map(), refresh: new Map(), jtis: new Set(), preGrants: new Map()
     },
     erd: { eventos: new Set(), estados: {} },
     ultimo: {}
@@ -132,7 +136,7 @@ export function serializar(m) {
     as: {
       par: [...a.par], sesiones: [...a.sesiones],
       codigos: [...a.codigos].map(([k, c]) => [k, { ...c, sesion: c.sesion.id }]),
-      grants: [...a.grants], access: [...a.access], refresh: [...a.refresh], jtis: [...a.jtis]
+      grants: [...a.grants], access: [...a.access], refresh: [...a.refresh], jtis: [...a.jtis], preGrants: [...(a.preGrants || [])]
     },
     erd: { eventos: [...m.erd.eventos], estados: m.erd.estados },
     ultimo: {
@@ -148,7 +152,7 @@ export function restaurar(m, d) {
   m.as = {
     ...m.as,
     par: new Map(d.as.par), sesiones, codigos, grants: new Map(d.as.grants),
-    access: new Map(d.as.access), refresh: new Map(d.as.refresh), jtis: new Set(d.as.jtis)
+    access: new Map(d.as.access), refresh: new Map(d.as.refresh), jtis: new Set(d.as.jtis), preGrants: new Map(d.as.preGrants || [])
   };
   m.erd = { eventos: new Set(d.erd.eventos), estados: d.erd.estados };
   m.banco = ENTIDADES[d.banco] ? d.banco : 'andino';
@@ -250,6 +254,8 @@ export function metadataAS(m) {
     pushed_authorization_request_endpoint: `${epd(m).issuer}/par`,
     token_endpoint: `${epd(m).issuer}/token`,
     grant_management_endpoint: `${epd(m).issuer}/grants`,
+    // Anexo 12 · II.4.1: extensión del SFA para la actuación conjunta (Perfil 8.8).
+    sfa_pre_grant_endpoint: `${epd(m).issuer}/pre-grants`,
     grant_management_actions_supported: ['query', 'revoke', 'create', 'merge', 'replace'],
     grant_management_action_required: false,
     jwks_uri: EPD.jwksUri,
@@ -274,7 +280,8 @@ export function metadataAS(m) {
     mtls_endpoint_aliases: {
       pushed_authorization_request_endpoint: `${epd(m).mtls}/par`,
       token_endpoint: `${epd(m).mtls}/token`,
-      grant_management_endpoint: `${epd(m).mtls}/grants`
+      grant_management_endpoint: `${epd(m).mtls}/grants`,
+      sfa_pre_grant_endpoint: `${epd(m).mtls}/pre-grants`
     }
   };
 }
@@ -298,7 +305,10 @@ export function validarAD(ad, ahoraMs, tiposRegistrados) {
     const d = o.purpose.detail;
     if (typeof d !== 'string' || !d.trim() || /<|https?:\/\//i.test(d)) return `${p}.purpose.detail ausente o con formato no admitido`;
     if (typeof o.recurringIndicator !== 'boolean') return `${p}.recurringIndicator ausente`;
-    if (o.recurringIndicator && !/^FREQ=/.test(o.frequency || '')) return `${p}.frequency es obligatoria si recurringIndicator es true`;
+    if (o.recurringIndicator && !o.frequency) return `${p}.frequency es obligatoria si recurringIndicator es true`;
+    if (!o.recurringIndicator && o.frequency !== undefined) return `${p}.frequency no se admite si recurringIndicator es false`;
+    // Anexo 12 · IV.6: solo FREQ (cualquier unidad de RFC 5545) e INTERVAL opcional de 1 a 9999.
+    if (o.recurringIndicator && !FREQUENCY.test(o.frequency)) return `${p}.frequency solo admite FREQ e INTERVAL (1 a 9999) de RFC 5545`;
     if (!o.validTo) return `${p}.validTo ausente`;
     if (!esFechaUTC(o.validTo)) return `${p}.validTo no es una fecha UTC (ISO 8601)`;
     if (o.validFrom !== undefined && !esFechaUTC(o.validFrom)) return `${p}.validFrom no es una fecha UTC (ISO 8601)`;
@@ -324,6 +334,7 @@ export function mezclaRecurrencia(ad) {
   return valores.size > 1 ? 'el grant resultante combina objetos con recurringIndicator true y false' : null;
 }
 
+const FREQUENCY = /^FREQ=(SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(;INTERVAL=([1-9]\d{0,3}))?$/;
 const esFechaUTC = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v) && !Number.isNaN(new Date(v).getTime());
 
 // ---------- AS · POST /par (Cap. 5) ----------
@@ -425,14 +436,15 @@ export function autorizar(m, { clientId, requestUri }) {
 
 // ---------- AS · JARM ----------
 async function responderJARM(m, s, params) {
-  // Toda solicitud termina con una única respuesta: después no admite más firmas ni decisiones.
-  s.resuelta = true;
+  // Toda solicitud termina con una única respuesta: después no admite más decisiones. En la actuación conjunta,
+  // la respuesta sfa_authorization_pending no la resuelve: siguen las firmas y el resultado llega por /pre-grants.
+  if (params.error !== 'sfa_authorization_pending') s.resuelta = true;
   const ahora = reloj.segundos();
   const contenido = { iss: epd(m).issuer, aud: s.solicitud.client_id, iat: ahora, exp: ahora + 300, ...params, state: s.solicitud.state };
   const token = await firmarJWT({ typ: 'JWT' }, contenido, claveAS(m));
   http('as', 'erd', params.error ? 'Respuesta de autorización con error (JARM)' : 'Respuesta de autorización (JARM)', null,
     { estado: 303, cabeceras: { Location: `${s.solicitud.redirect_uri}?response=${token.slice(0, 32)}…` }, cuerpo: '' },
-    { jwts: [{ etiqueta: 'Respuesta JARM', token, verificado: true }], error: !!params.error, nota: s.conjunta ? NOTA_CONJUNTA : 'Viaja por el navegador hasta el redirect_uri de la ERD.' });
+    { jwts: [{ etiqueta: 'Respuesta JARM', token, verificado: true }], error: !!params.error && params.error !== 'sfa_authorization_pending', nota: params.sfa_pre_grant_id ? NOTA_CONJUNTA : 'Viaja por el navegador hasta el redirect_uri de la ERD.' });
   return { jarm: token };
 }
 
@@ -484,9 +496,13 @@ export async function decidir(m, sesionId, { aprobar, identificadores = [] }) {
     return responderJARM(m, s, { error: 'access_denied', error_description: 'Solicitud decaída' });
   }
   if (m.opciones.conjunta && !revocacion) {
+    // Anexo 12 · II.9: no hay grant ni código; la solicitud queda como pre-grant hasta completar las firmas.
+    const pg = { id: `pgr_${uuid()}`, sesion: s.id, clientId: s.solicitud.client_id, estado: 'AwaitingAuthorisation', creado: reloj.ahora(), plazo: reloj.ahora() + PLAZO_FIRMAS };
+    m.as.preGrants.set(pg.id, pg);
     s.conjunta = {
+      preGrant: pg.id,
       regla: REGLA_FIRMAS,
-      plazo: reloj.ahora() + PLAZO_FIRMAS,
+      plazo: pg.plazo,
       firmantes: FIRMANTES.map((nombre, i) => ({ nombre, firmo: i === 0, hora: i === 0 ? reloj.ahora() : null, canal: i === 0 ? 'Web' : null, amr: i === 0 ? s.auth.amr : null }))
     };
     registro.añadir({
@@ -495,11 +511,12 @@ export async function decidir(m, sesionId, { aprobar, identificadores = [] }) {
       comprobaciones: [
         { texto: 'Se registran los firmantes requeridos y la regla (N-de-M)', ref: 'Cap. 8.8', ok: true },
         { texto: 'Mientras falten firmas no existe grant ni se emite token', ref: 'Cap. 8.8', ok: true },
-        { texto: 'Firma 1 registrada con identidad, momento, canal, acr y amr', ref: 'Cap. 8.8', ok: true }
+        { texto: 'Firma 1 registrada con identidad, momento, canal, acr y amr', ref: 'Cap. 8.8', ok: true },
+        { texto: `Pre-grant ${pg.id}: identifica la solicitud, no es un grant_id y no da acceso a datos`, ref: 'Anexo 12 · II.9', ok: true }
       ]
     });
     m.ultimo.sesion = s;
-    return { pendiente: true };
+    return { ...(await responderJARM(m, s, { error: 'sfa_authorization_pending', error_description: 'Faltan firmas', sfa_pre_grant_id: pg.id })), pendiente: true, preGrant: pg.id };
   }
   return materializar(m, s);
 }
@@ -544,10 +561,20 @@ export async function rechazarFirma(m, sesionId, nombre) {
     detalle: { signer: nombre, decision: 'rejected' },
     comprobaciones: [
       { texto: 'Política interna de la EPD (no normada): un rechazo expreso de un apoderado hace decaer la solicitud', ref: 'Cap. 8.8', ok: true },
-      { texto: 'No se crea grant ni se emite token', ref: 'Cap. 8.8', ok: true }
+      { texto: 'No se crea grant ni se emite token', ref: 'Cap. 8.8', ok: true },
+      { texto: 'El pre-grant pasa a Rejected: la ERD lo sabrá al consultar /pre-grants', ref: 'Anexo 12 · II.9.2', ok: true }
     ]
   });
-  return responderJARM(m, s, { error: 'access_denied', error_description: 'Un apoderado rechazó la solicitud' });
+  return cerrarPreGrant(m, s, 'Rejected');
+}
+
+// Anexo 12 · II.9: el resultado de la actuación conjunta queda en el pre-grant; la ERD lo obtiene con GET /pre-grants.
+function cerrarPreGrant(m, s, estado) {
+  s.resuelta = true;
+  const pg = m.as.preGrants.get(s.conjunta.preGrant);
+  Object.assign(pg, { estado, cerrado: reloj.ahora() });
+  if (estado === 'Authorised') pg.expira = reloj.ahora() + PLAZO_CANJE_CONJUNTA;
+  return { preGrant: estado };
 }
 
 export async function caducarConjunta(m, sesionId) {
@@ -559,14 +586,14 @@ export async function caducarConjunta(m, sesionId) {
       detalle: { signer: s.conjunta.sinPoderes, signatures: { collected: s.conjunta.firmantes.filter((x) => x.firmo).length, required: REGLA_FIRMAS.requeridas } },
       comprobaciones: [{ texto: 'Si un firmante pierde sus poderes antes de completarse las firmas, la solicitud decae', ref: 'Cap. 8.8', ok: false }]
     });
-    return responderJARM(m, s, { error: 'access_denied', error_description: 'Solicitud decaída: un firmante perdió sus poderes' });
+    return cerrarPreGrant(m, s, 'Expired');
   }
   registro.añadir({
     tipo: 'interno', de: 'as', a: 'as', titulo: 'Solicitud decaída: plazo de 24 h vencido', error: true,
     detalle: { signatures: { collected: s.conjunta.firmantes.filter((x) => x.firmo).length, required: REGLA_FIRMAS.requeridas }, deadline: new Date(s.conjunta.plazo).toISOString() },
     comprobaciones: [{ texto: 'Firmas completadas dentro de las 24 h', ref: 'Cap. 8.8', ok: false }]
   });
-  return responderJARM(m, s, { error: 'access_denied', error_description: 'No se completaron las firmas requeridas en plazo' });
+  return cerrarPreGrant(m, s, 'Expired');
 }
 
 export async function firmar(m, sesionId, nombre) {
@@ -580,12 +607,76 @@ export async function firmar(m, sesionId, nombre) {
   const hechas = s.conjunta.firmantes.filter((x) => x.firmo).length;
   ok(`Regla ${REGLA_FIRMAS.requeridas} de ${REGLA_FIRMAS.de}: ${hechas} de ${REGLA_FIRMAS.requeridas} firmas`, 'Cap. 8.8', hechas >= REGLA_FIRMAS.requeridas);
   registro.añadir({ tipo: 'usuario', de: 'usuario', a: 'as', titulo: `Firma de ${nombre} (su móvil)`, detalle: { signer: nombre, signatures: { collected: hechas, required: REGLA_FIRMAS.requeridas } }, comprobaciones: lista, error: !enPlazo });
-  if (!enPlazo) return responderJARM(m, s, { error: 'access_denied', error_description: 'No se completaron las firmas requeridas en plazo' });
-  if (hechas >= REGLA_FIRMAS.requeridas) return materializar(m, s);
+  if (!enPlazo) return cerrarPreGrant(m, s, 'Expired');
+  if (hechas >= REGLA_FIRMAS.requeridas) {
+    registro.añadir({
+      tipo: 'interno', de: 'as', a: 'as', titulo: 'Firmas completas: pre-grant Authorised',
+      detalle: { pre_grant_id: s.conjunta.preGrant, status: 'Authorised', exchange_deadline: new Date(reloj.ahora() + PLAZO_CANJE_CONJUNTA).toISOString() },
+      comprobaciones: [
+        { texto: 'Todavía no hay grant: la EPD lo crea al canjear el código', ref: 'Anexo 12 · II.9.1', ok: true },
+        { texto: 'La ERD dispone de 24 h para obtener y canjear el código', ref: 'Anexo 12 · II.9.2', ok: true }
+      ]
+    });
+    return cerrarPreGrant(m, s, 'Authorised');
+  }
   return { pendiente: true };
 }
 
+// ---------- AS · GET /pre-grants/{pre_grant_id} (Anexo 12 · II.9, extensión del SFA) ----------
+export async function consultarPreGrant(m, { mtls, clientId, preGrantId, cabeceras = {} }) {
+  const { lista, ok } = comprobador();
+  const url = `${epd(m).mtls}/pre-grants/${preGrantId}?client_id=${encodeURIComponent(clientId)}`;
+  const peticion = { metodo: 'GET', url, cabeceras, mtls };
+  const fin = async (r) => { r = await firmada(m, peticion, r); http('erd', 'as', 'Consulta de la solicitud pendiente de firmas', peticion, r, { comprobaciones: lista }); return r; };
+  if (!validarCliente(m, mtls, clientId, ok)) return fin(error(401, 'invalid_client'));
+  if (!(await firmaPeticion(m, peticion, ok))) return fin(error(401, 'invalid_signature'));
+  const pg = m.as.preGrants.get(preGrantId);
+  // Misma respuesta si no existe o si es de otra aplicación.
+  if (!ok('La solicitud existe y pertenece a la aplicación del client_id', 'Anexo 12 · II.9.1', pg && pg.clientId === clientId)) return fin(error(404, 'invalid_request', 'Solicitud no encontrada.'));
+  const ahora = reloj.ahora();
+  const s = m.as.sesiones.get(pg.sesion);
+  if (pg.estado === 'AwaitingAuthorisation' && ahora > pg.plazo) {
+    s.resuelta = true;
+    Object.assign(pg, { estado: 'Expired', cerrado: pg.plazo });
+    ok('Plazo de firmas de 24 h vencido: Expired', 'Anexo 12 · II.9.2', true);
+  }
+  if (pg.estado === 'Authorised' && !pg.canjeado && ahora > pg.expira) {
+    pg.estado = 'Expired';
+    ok('Plazo de 24 h para canjear el código vencido: Expired', 'Anexo 12 · II.9.2', true);
+  }
+  const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const cuerpo = { pre_grant_id: pg.id, status: pg.estado, created_at: iso(pg.creado), expires_at: iso(pg.estado === 'Authorised' ? pg.expira : pg.plazo) };
+  ok('La respuesta no identifica a los firmantes ni indica cuántas firmas faltan', 'Anexo 12 · II.9.3', true);
+  if (pg.estado === 'Authorised' && !pg.canjeado) {
+    // Anexo 12 · II.9.3 a): cada consulta devuelve un código nuevo de 60 s e invalida el anterior.
+    const previo = m.as.codigos.get(pg.codigo);
+    if (previo && !previo.usado) previo.sustituido = true;
+    const r = s.solicitud;
+    const code = b64url(aleatorio(16));
+    const c = { code, sesion: s, grantId: null, preGrant: pg.id, exp: ahora + PLAZO_CODIGO, usado: false, clientId: r.client_id, redirectUri: r.redirect_uri, reto: r.code_challenge };
+    m.as.codigos.set(code, c);
+    m.ultimo.codigo = c;
+    pg.codigo = code;
+    cuerpo.code = code;
+    ok(`Código nuevo de un solo uso (60 s)${previo ? '; el anterior queda invalidado' : ''}`, 'Anexo 12 · II.9.3', true);
+  } else if (pg.estado === 'Authorised') {
+    ok('Tokens ya emitidos: la respuesta no incluye code', 'Anexo 12 · II.9.2', true);
+  }
+  return fin({ estado: 200, cabeceras: { 'Cache-Control': 'no-store' }, cuerpo });
+}
+
 async function materializar(m, s) {
+  const g = aplicarSolicitud(m, s);
+  const r = s.solicitud;
+  const code = b64url(aleatorio(16));
+  const c = { code, sesion: s, grantId: g?.id || r.grant_id, exp: reloj.ahora() + PLAZO_CODIGO, usado: false, clientId: r.client_id, redirectUri: r.redirect_uri, reto: r.code_challenge };
+  m.as.codigos.set(code, c);
+  m.ultimo.codigo = c;
+  return responderJARM(m, s, { code });
+}
+
+// Crea o modifica el grant que pide la solicitud aprobada. En la actuación conjunta se ejecuta al canjear el código (Anexo 12 · II.9.1).
+function aplicarSolicitud(m, s) {
   const r = s.solicitud;
   const revocacion = String(r.scope).includes('grant_management_revoke');
   let g = r.grant_id ? m.as.grants.get(r.grant_id) : null;
@@ -641,11 +732,7 @@ async function materializar(m, s) {
       ]
     });
   }
-  const code = b64url(aleatorio(16));
-  const c = { code, sesion: s, grantId: g?.id || r.grant_id, exp: reloj.ahora() + PLAZO_CODIGO, usado: false, clientId: r.client_id, redirectUri: r.redirect_uri, reto: r.code_challenge };
-  m.as.codigos.set(code, c);
-  m.ultimo.codigo = c;
-  return responderJARM(m, s, { code });
+  return g;
 }
 
 // ---------- AS · POST /token (Cap. 8.4 y 8.6) ----------
@@ -702,13 +789,26 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
     ok('Tokens emitidos con este código revocados', 'Anexo 4 · 4.4', true);
     return fin(error(400, 'invalid_grant', 'Código ya utilizado'));
   }
+  if (c.preGrant && !ok('Código vigente: ninguna consulta posterior a /pre-grants lo ha sustituido', 'Anexo 12 · II.9.3', !c.sustituido)) return fin(error(400, 'invalid_grant', 'Código sustituido por otro más reciente'));
   if (!ok('Código vigente: ≤ 60 s desde su emisión', 'Cap. 5.3', reloj.ahora() <= c.exp)) return fin(error(400, 'invalid_grant', 'Código caducado'));
   if (!ok('redirect_uri coincide con el de la solicitud', 'RFC 6749 §4.1.3', cuerpo.redirect_uri === c.redirectUri)) return fin(error(400, 'invalid_grant'));
   const calculado = b64url(await sha256(cuerpo.code_verifier || ''));
   if (!ok('PKCE: BASE64URL(SHA-256(code_verifier)) = code_challenge', 'RFC 7636 §4.6', calculado === c.reto)) return fin(error(400, 'invalid_grant', 'PKCE no válido'));
+  let pg = null;
+  if (c.preGrant) {
+    pg = m.as.preGrants.get(c.preGrant);
+    if (!ok('Pre-grant Authorised y dentro del plazo de 24 h para canjear', 'Anexo 12 · II.9.2', pg?.estado === 'Authorised' && !pg.canjeado && reloj.ahora() <= pg.expira)) return fin(error(400, 'invalid_grant', 'Solicitud no autorizada o vencida'));
+  }
   c.usado = true;
 
   const s = c.sesion;
+  if (pg) {
+    // Anexo 12 · II.9.1: al canjear el código, la EPD crea la autorización y asigna el grant_id.
+    const nuevo = aplicarSolicitud(m, s);
+    c.grantId = nuevo.id;
+    Object.assign(pg, { canjeado: true, grantId: nuevo.id });
+    ok(`Actuación conjunta: el grant ${nuevo.id} se crea al canjear el código; el ID Token es de quien inició la solicitud`, 'Anexo 12 · II.9.1 · III.3.7', true);
+  }
   const scopes = String(s.solicitud.scope).split(' ');
   const revocacion = scopes.includes('grant_management_revoke');
   const g = m.as.grants.get(c.grantId);
@@ -1186,29 +1286,50 @@ function datos(m, g, url, ruta, q, c, ids) {
   return simple({ creditCardAccountId: id, brand: p.nombre, mask: p.mascara });
 }
 
-// Cap. 7.1: los accesos no iniciados por el usuario se limitan a frequency. El simulador cuenta un
-// periodo de la regla desde el primer acceso automático; dentro de él, cada endpoint, recurso y página
-// se puede consultar una vez (el recorrido completo). Repetirlo responde 429 con Retry-After.
-const PERIODOS = { DAILY: DIA, WEEKLY: 7 * DIA, MONTHLY: 30 * DIA, YEARLY: 365 * DIA };
-function periodo(frequency) {
-  const f = /FREQ=(\w+)/.exec(frequency || '')?.[1];
-  const n = Number(/INTERVAL=(\d+)/.exec(frequency || '')?.[1] || 1);
-  return (PERIODOS[f] || DIA) * n;
+// Cap. 7.1 y Anexo 12 · IV.6: un acceso no iniciado por el usuario por periodo de frequency. El periodo es un
+// bloque de INTERVAL unidades calendario de FREQ (la semana va de lunes a domingo), en hora de Lima (UTC-5),
+// contado desde la unidad que contiene el validFrom del objeto.
+const UNIDADES = { SECONDLY: 1000, MINUTELY: 60_000, HOURLY: 3600_000, DAILY: DIA, WEEKLY: 7 * DIA };
+const LIMA = -5 * 3600_000;
+export function periodoFrecuencia(frequency, ancla, ahora) {
+  const [, f, n = '1'] = /^FREQ=(\w+)(?:;INTERVAL=(\d+))?$/.exec(frequency || '') || [null, 'DAILY'];
+  const k = Number(n);
+  // Se trabaja con la hora de Lima como si fuera UTC y se deshace al final.
+  const a = ancla + LIMA;
+  const x = ahora + LIMA;
+  if (UNIDADES[f]) {
+    const d = new Date(a);
+    const base = f === 'WEEKLY'
+      ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - ((d.getUTCDay() + 6) % 7) * DIA
+      : Math.floor(a / UNIDADES[f]) * UNIDADES[f];
+    const largo = UNIDADES[f] * k;
+    const i = Math.floor((x - base) / largo);
+    return { inicio: base + i * largo - LIMA, fin: base + (i + 1) * largo - LIMA };
+  }
+  const meses = f === 'YEARLY' ? 12 * k : k;
+  const mes = (t) => { const d = new Date(t); return d.getUTCFullYear() * 12 + (f === 'YEARLY' ? 0 : d.getUTCMonth()); };
+  const desde = mes(a);
+  const i = Math.floor((new Date(x).getUTCFullYear() * 12 + new Date(x).getUTCMonth() - desde) / meses);
+  const t = (mm) => Date.UTC(Math.floor(mm / 12), mm % 12, 1) - LIMA;
+  return { inicio: t(desde + i * meses), fin: t(desde + (i + 1) * meses) };
+}
+
+// Recorrido de un objeto de authorization_details: cada endpoint de sus actions, por cada recurso.
+function recorridoObjeto(o) {
+  const claves = new Set();
+  for (const a of o.actions) {
+    const r = RUTAS.find((x) => x.type === o.type && x.action === a);
+    if (!r) continue;
+    if (r.recurso) for (const id of o.identifier) claves.add(`${a}|${id}`);
+    else claves.add(`${a}|*`);
+  }
+  return [...claves];
 }
 
 // Cap. 8.6: recorrido que completa el acceso de un grant de un solo uso: cada endpoint habilitado por
 // las actions, por cada recurso de identifier, hasta su última página.
 function recorridoUnico(g) {
-  const claves = new Set();
-  for (const o of g.ad) {
-    for (const a of o.actions) {
-      const r = RUTAS.find((x) => x.type === o.type && x.action === a);
-      if (!r) continue;
-      if (r.recurso) for (const id of o.identifier) claves.add(`${a}|${id}`);
-      else claves.add(`${a}|*`);
-    }
-  }
-  return [...claves];
+  return [...new Set(g.ad.flatMap(recorridoObjeto))];
 }
 
 // Anexo 12 · IV.7 y sfa-data-common: ErrorResponse de las APIs de datos. Sin datos de terceros ni del usuario.
@@ -1282,20 +1403,27 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
   if (c.negocio && !ok('Rango de fechas válido (no invertido, ≤ 36 meses)', 'API de Cuentas 5.4 · Anexo 4 · 4.6', false)) return cerrar(error(422, 'invalid_date_range', c.error));
 
   const unico = esUnico(g.ad);
-  const clave = `${ruta}?${conDatos('', q).slice(1)}`;
+  let automatico = null;
   if (unico) {
     // Cap. 8.6: la ventana del acceso único se abre al emitir el access token y dura lo que él.
     if (!g.unico) g.unico = { inicio: ahora, hechas: [] };
     ok(`Consentimiento de un solo uso: access token emitido hace ${Math.round((ahora - g.unico.inicio) / 1000)} s (máximo ${VIDA_ACCESS} s)`, 'Cap. 8.6', true);
   } else if (iniciado === 'false') {
-    const o = vigentes[0];
-    const duracion = periodo(o.frequency);
-    if (!g.automatico || ahora >= g.automatico.inicio + duracion) g.automatico = { inicio: ahora, vistos: [] };
-    const repetido = g.automatico.vistos.includes(clave);
-    if (!ok(`Acceso no iniciado por el usuario dentro de frequency (${o.frequency})`, 'Cap. 7.1 · 8.6', !repetido)) {
-      return cerrar({ estado: 429, codigo: 'frequency_exceeded', cabeceras: { 'Retry-After': String(Math.ceil((g.automatico.inicio + duracion - ahora) / 1000)) } });
+    // Anexo 12 · IV.6: un acceso (el recorrido completo de los endpoints y recursos del objeto) por periodo.
+    // Mientras no se completa, la ERD puede repetir consultas hasta 60 min desde su inicio o hasta el fin del periodo.
+    automatico = vigentes[0];
+    const p = periodoFrecuencia(automatico.frequency, new Date(automatico.validFrom || g.creado).getTime(), ahora);
+    const objeto = `${automatico.type}|${automatico.purpose.code}`;
+    g.automatico = g.automatico?.objetos ? g.automatico : { objetos: {} };
+    let a = g.automatico.objetos[objeto];
+    if (!a || a.periodo !== p.inicio) a = g.automatico.objetos[objeto] = { periodo: p.inicio, inicio: ahora, pendientes: recorridoObjeto(automatico), hechas: [] };
+    const cierre = Math.min(a.inicio + VENTANA_ACCESO, p.fin);
+    const completo = a.pendientes.every((x) => a.hechas.includes(x));
+    const periodoTexto = `${lima(p.inicio)} – ${lima(p.fin)}`;
+    ok(`Periodo de frequency (${automatico.frequency}) en hora de Lima: ${periodoTexto}`, 'Anexo 12 · IV.6', true);
+    if (!ok(completo ? 'El acceso de este periodo ya se completó' : `Acceso del periodo abierto: se pueden repetir consultas hasta ${lima(cierre)}`, 'Cap. 7.1 · Anexo 12 · IV.6', !completo && ahora < cierre)) {
+      return cerrar({ estado: 429, codigo: 'frequency_exceeded', cabeceras: { 'Retry-After': String(Math.ceil((p.fin - ahora) / 1000)) } });
     }
-    g.automatico.vistos.push(clave);
   } else {
     ok('Acceso iniciado por el usuario: solo se sujeta a los límites de consumo', 'Cap. 7.1', true);
   }
@@ -1314,6 +1442,13 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
         if (r.completado) ok('Recorrido completado: el AS pasa el grant a Expired y la introspección deja de dar el token por activo; esta respuesta se entrega', 'Cap. 8.6', true);
       }
     }
+  } else if (automatico && !cuerpo.links?.next) {
+    // La consulta cuenta para el recorrido del acceso automático al servir su última página.
+    const a = g.automatico.objetos[`${automatico.type}|${automatico.purpose.code}`];
+    const consulta = `${regla.action}|${regla.recurso ? coincidencia[regla.recurso] : '*'}`;
+    if (a.pendientes.includes(consulta) && !a.hechas.includes(consulta)) a.hechas.push(consulta);
+    const hechas = a.pendientes.filter((x) => a.hechas.includes(x)).length;
+    ok(`Acceso automático del periodo: ${hechas} de ${a.pendientes.length} consultas del recorrido${hechas === a.pendientes.length ? ' (completado: la siguiente solicitud automática del periodo recibirá 429)' : ''}`, 'Cap. 7.1 · Anexo 12 · IV.6', true);
   }
   return cerrar({ estado: 200, cuerpo });
 }

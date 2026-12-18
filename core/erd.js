@@ -184,15 +184,27 @@ export async function recibirJARM(ctx, jarm) {
   ok('aud = client_id de la ERD', 'Cap. 4.2', c.aud === ERD.clientId);
   ok('exp vigente', 'Cap. 4.2', c.exp > reloj.segundos());
   ok('state coincide con el enviado (integridad de sesión)', 'Cap. 3.2', c.state === ctx.state);
+  const pendiente = c.error === 'sfa_authorization_pending';
+  if (pendiente) ok('sfa_authorization_pending con sfa_pre_grant_id: faltan firmas; Finanzia consultará GET /pre-grants', 'Anexo 12 · III.4 · III.5', !!c.sfa_pre_grant_id && !c.code);
   const valido = lista.every((x) => x.ok);
   registro.añadir({
     tipo: 'interno', de: 'erd', a: 'erd', titulo: 'La ERD valida la respuesta JARM',
     jwts: [{ etiqueta: 'Respuesta JARM', token: jarm, verificado: v.ok }],
-    detalle: c.error ? { error: c.error, error_description: c.error_description } : { code: c.code },
-    comprobaciones: lista, error: !valido || !!c.error
+    detalle: c.error ? { error: c.error, error_description: c.error_description, ...(pendiente ? { sfa_pre_grant_id: c.sfa_pre_grant_id } : {}) } : { code: c.code },
+    comprobaciones: lista, error: !valido || (!!c.error && !pendiente)
   });
   if (!valido) return { error: 'jarm_invalido' };
+  if (pendiente) { ctx.preGrantId = c.sfa_pre_grant_id; return { pendiente: true, preGrantId: c.sfa_pre_grant_id }; }
   return c.error ? { error: c.error, descripcion: c.error_description } : { code: c.code };
+}
+
+// ---------- Actuación conjunta: GET /pre-grants/{pre_grant_id} (Anexo 12 · II.9) ----------
+// Sobre mTLS y con firma HTTP, sin access token: todavía no hay grant.
+export async function consultarPreGrant(ctx, preGrantId = ctx.preGrantId) {
+  const url = `${endpoint(ctx, 'sfa_pre_grant_endpoint')}/${preGrantId}?client_id=${encodeURIComponent(ERD.clientId)}`;
+  const r = await recibir(ctx, 'GET', url, await AS.consultarPreGrant(ctx.m, { mtls: ctx.m.huellaErd, clientId: ERD.clientId, preGrantId, cabeceras: await cabeceras(ctx, 'GET', url, '') }));
+  if (r.estado === 200) ctx.preGrant = r.cuerpo;
+  return r;
 }
 
 // ---------- Token (Cap. 8.4) ----------

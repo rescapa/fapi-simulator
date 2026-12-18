@@ -24,8 +24,8 @@ export const ESCENARIOS = {
   'sin-firma-http': { nombre: 'Petición a la API sin firma HTTP', flujo: 'alta', esperado: '401 invalid_signature' },
   'vigencia-objeto': { nombre: 'Una de las finalidades con validTo mayor que su vigencia máxima', flujo: 'dos-finalidades', esperado: '400 invalid_authorization_details' },
   'offline-revoke': { nombre: 'offline_access junto con grant_management_revoke', flujo: 'revocar-erd', esperado: '400 invalid_scope' },
-  'firma-rechazada': { nombre: 'Un apoderado rechaza la firma', flujo: 'conjunta', esperado: '303 access_denied · la solicitud decae' },
-  'firmas-vencidas': { nombre: 'Firmas conjuntas fuera de plazo (24 h)', flujo: 'conjunta', esperado: '303 access_denied' }
+  'firma-rechazada': { nombre: 'Un apoderado rechaza la firma', flujo: 'conjunta', esperado: 'GET /pre-grants → Rejected · sin grant' },
+  'firmas-vencidas': { nombre: 'Firmas conjuntas fuera de plazo (24 h)', flujo: 'conjunta', esperado: 'GET /pre-grants → Expired · sin grant' }
 };
 
 // Escenarios de error agrupados por el control que demuestran (portada).
@@ -108,6 +108,12 @@ function rechazoEsperado(motivo) {
 // Tras el JARM: canje, ID Token y primer uso de las APIs.
 async function cerrarAutorizacion(ctx, jarm, { destino = 'tokens', despues } = {}) {
   const j = await E.recibirJARM(ctx, jarm);
+  // Anexo 12 · II.9: faltan firmas. Finanzia guarda el sfa_pre_grant_id y consulta el estado de la solicitud.
+  if (j.pendiente) {
+    const r = await E.consultarPreGrant(ctx);
+    if (r.estado !== 200) return errorERD(ctx, 'No pudimos consultar la solicitud', `${B(ctx)} no respondió a la consulta del estado. Inténtalo más tarde.`, r);
+    return 'firmas';
+  }
   if (j.error === 'access_denied') {
     if (/firmas/.test(j.descripcion)) return errorERD(ctx, 'La solicitud caducó', 'No se completaron las firmas necesarias en 24 horas. Puedes iniciarla de nuevo.', { estado: 303, cuerpo: { error: j.error, error_description: j.descripcion } });
     if (/decaída/.test(j.descripcion)) return errorERD(ctx, 'La solicitud caducó', 'Pasaron más de 20 minutos desde que Finanzia la inició. Vuelve a intentarlo.', { estado: 303, cuerpo: { error: j.error, error_description: j.descripcion } });
@@ -480,7 +486,7 @@ const pasosAlta = {
     titulo: (ctx) => `Consentimiento en ${B(ctx)}`, quien: 'Usuario ↔ AS (SCA)',
     func: (ctx) => `${B(ctx)} ha verificado la identidad con autenticación reforzada y ha comprobado que es la persona de sfa_user. Ahora muestra por separado la finalidad literal, los permisos, los productos y la vigencia. Los productos marcados serán los identifier del grant.`,
     alPulsar: (ctx) => (esEmpresa(ctx)
-      ? `Autorizar: ${B(ctx)} registra la primera firma y, como la regla exige 2 de 3 apoderados, deja la solicitud pendiente. Todavía no hay grant ni tokens.`
+      ? `Autorizar: ${B(ctx)} registra la primera firma y, como la regla exige 2 de 3 apoderados, responde ya a Finanzia por JARM con sfa_authorization_pending y un sfa_pre_grant_id. No hay código, ni grant, ni tokens.`
       : `Autorizar: ${B(ctx)} crea el grant y responde por JARM; Finanzia valida la respuesta, canjea el código con PKCE y consulta las APIs. Rechazar: responde access_denied y no se crea nada.`),
     refs: ['Cap. 5.2', 'Cap. 7.1', 'Cap. 7.2', 'Cap. 8.4'], principal: 'autorizar',
     pantalla: (ctx) => movil({
@@ -499,7 +505,6 @@ const pasosAlta = {
       alternar: (ctx, id) => { ctx.seleccion.has(id) ? ctx.seleccion.delete(id) : ctx.seleccion.add(id); return null; },
       autorizar: async (ctx) => {
         const d = await E.aprobar(ctx, true);
-        if (d.pendiente) return 'firmas';
         return cerrarAutorizacion(ctx, d.jarm, { despues: usarDatos });
       },
       rechazar: async (ctx) => { const d = await E.aprobar(ctx, false); await E.recibirJARM(ctx, d.jarm); return 'cancelado'; }
@@ -507,7 +512,7 @@ const pasosAlta = {
   },
   resultado: {
     titulo: 'Vuelta a Finanzia y primer uso', quien: 'AS → ERD (JARM) · ERD → AS (token) · ERD → RS (APIs)',
-    func: (ctx) => `${B(ctx)} creó el grant y respondió por JARM. Finanzia validó la firma, iss, aud, exp y state; canjeó el código con PKCE, validó el ID Token (acr y amr) y llamó a las APIs. En cada llamada, el RS comprobó la firma HTTP, la introspección, el certificado (cnf) y que el recurso estuviera consentido. Todas las respuestas de ${B(ctx)} iban firmadas y Finanzia verificó cada firma antes de usar los datos.${variasFinalidades(ctx.ad) ? ` El grant tiene ${porFinalidad(ctx.ad).length} finalidades, cada una con su vigencia: vence el ${fecha(grantDe(ctx)?.validTo)}, con la más larga, y el RS comprueba en cada llamada la ventana del objeto que la cubre (Cap. 8.2).` : ''}`,
+    func: (ctx) => `${esEmpresa(ctx) ? `Finanzia obtuvo el código en GET /pre-grants y lo canjeó con PKCE; ${B(ctx)} creó el grant en ese momento (Anexo 12 · II.9.1). Finanzia validó` : `${B(ctx)} creó el grant y respondió por JARM. Finanzia validó la firma, iss, aud, exp y state; canjeó el código con PKCE,`} ${esEmpresa(ctx) ? 'el ID Token (acr y amr), que es de Lucía,' : 'validó el ID Token (acr y amr)'} y llamó a las APIs. En cada llamada, el RS comprobó la firma HTTP, la introspección, el certificado (cnf) y que el recurso estuviera consentido. Todas las respuestas de ${B(ctx)} iban firmadas y Finanzia verificó cada firma antes de usar los datos.${variasFinalidades(ctx.ad) ? ` El grant tiene ${porFinalidad(ctx.ad).length} finalidades, cada una con su vigencia: vence el ${fecha(grantDe(ctx)?.validTo)}, con la más larga, y el RS comprueba en cada llamada la ventana del objeto que la cubre (Cap. 8.2).` : ''}`,
     refs: ['Cap. 4.2', 'Cap. 6.2', 'Cap. 7.1.1', 'Cap. 8.4'],
     pantalla: (ctx) => {
       const saldo = ctx.datos.cuentas.reduce((s, c) => s + c.saldo, 0);
@@ -538,15 +543,19 @@ async function usarDatos(ctx) {
 const JORGE = { nombre: 'Jorge Paz', dni: '40112233' };
 const sesionDe = (ctx) => ctx.m.as.sesiones.get(ctx.sesionId);
 
+// Lucía ya ha vuelto a Finanzia: solo conoce el estado de la solicitud que le da GET /pre-grants, que no
+// identifica a los firmantes ni dice cuántas firmas faltan (Anexo 12 · II.9.3).
+const ESTADO_PRE_GRANT = {
+  AwaitingAuthorisation: ['warn', 'Faltan firmas'], Authorised: ['ok', 'Firmas completas'], Rejected: ['bad', 'Rechazada'], Expired: ['bad', 'Caducada']
+};
 function pantallaLucia(ctx, pie = '') {
-  const s = sesionDe(ctx);
-  const f = s.conjunta.firmantes;
-  const hechas = f.filter((x) => x.firmo).length;
-  const estado = (x) => (x.firmo ? `<span class="tag ok">Firmó · ${x.canal} · ${hora(x.hora)}</span>` : x.rechazo ? '<span class="tag bad">Rechazó</span>' : '<span class="tag warn">Pendiente</span>');
+  const pg = ctx.preGrant || {};
+  const [tono, texto] = ESTADO_PRE_GRANT[pg.status] || ['warn', 'Pendiente'];
   return movil({
-    app: 'epd', titulo: 'Solicitud pendiente de firmas', sub: `${EMPRESA} · ${hechas} de ${REGLA_FIRMAS.requeridas} firmas`,
-    cuerpo: `<div class="lista-m">${f.map((x) => fila({ ico: 'usuarios', t: x.nombre, s: estado(x), fin: '' })).join('')}</div>
-      ${aviso('', 'reloj', '', `Plazo: ${cuentaAtras(s.conjunta.plazo)}`)}
+    titulo: 'Solicitud en curso', sub: `${EMPRESA} · ${B(ctx)}`,
+    cuerpo: `${aviso('warn', 'usuarios', 'Faltan firmas de la empresa', `${B(ctx)} pide la firma de más apoderados. Finanzia no sabe quiénes ni cuántos faltan.`)}
+      ${bloque('Estado según la última consulta', `<p><span class="tag ${tono}">${texto}</span> · ${pg.status || ''}</p><p class="dim">Consultado a las ${hora(reloj.ahora())}</p>`)}
+      ${pg.status === 'AwaitingAuthorisation' ? aviso('', 'reloj', '', `Plazo de firmas: ${cuentaAtras(new Date(pg.expires_at).getTime())}`) : ''}
       ${aviso('', 'info', '', 'Finanzia no recibirá datos hasta que firmen los apoderados necesarios.')}`,
     pie
   });
@@ -586,12 +595,12 @@ const pantallaQR = (ctx) => movil({
 
 const pasosConjunta = {
   firmas: {
-    titulo: 'Solicitud pendiente de firmas', quien: 'Usuario → AS · AS (pendiente)', dispositivo: 'lucia',
-    func: 'Lucía Ramos ha autorizado y su firma queda registrada con identidad, momento, canal, acr y amr. La regla es 2 de 3: mientras falten firmas no hay grant ni se emite ningún token. Jorge Paz, otro de los apoderados, todavía no ha recibido nada en su móvil.',
+    titulo: 'Solicitud pendiente de firmas', quien: 'AS → ERD (JARM sfa_authorization_pending) · ERD → AS (GET /pre-grants)', dispositivo: 'lucia',
+    func: (ctx) => `Lucía Ramos ha autorizado y su firma queda registrada con identidad, momento, canal, acr y amr. La regla es 2 de 3: ${B(ctx)} respondió por JARM con sfa_authorization_pending y el sfa_pre_grant_id, sin código. Finanzia consultó GET /pre-grants (mTLS, firma HTTP, sin access token): AwaitingAuthorisation. No hay grant ni token. Jorge Paz, otro de los apoderados, todavía no ha recibido nada en su móvil.`,
     alPulsar: (ctx) => (ctx.m.escenario === 'firmas-vencidas'
-      ? `Pasan 24 h sin más firmas: la solicitud decae y ${B(ctx)} responde access_denied a Finanzia.`
+      ? `Pasan 24 h sin más firmas: la solicitud decae y el pre-grant pasa a Expired.`
       : `${B(ctx)} avisa a los apoderados pendientes por su propio canal (el perfil no lo regula).`),
-    refs: ['Cap. 8.8'], principal: (ctx) => (ctx.m.escenario === 'firmas-vencidas' ? 'vencer' : 'avisar'),
+    refs: ['Cap. 8.8', 'Anexo 12 · II.9'], principal: (ctx) => (ctx.m.escenario === 'firmas-vencidas' ? 'vencer' : 'avisar'),
     pantalla: (ctx) => pantallaLucia(ctx, ctx.m.escenario === 'firmas-vencidas'
       ? btn('Dejar pasar 24 h (reloj simulado)', 'vencer', { tipo: 'secondary', ico: 'reloj' })
       : `${btn('Avisar a los demás apoderados', 'avisar', { tipo: 'secondary', ico: 'campana' })}${ctx.m.nube ? btn('Firmar desde un móvil real', 'movil-real', { tipo: 'ghost', ico: 'movil' }) : ''}`),
@@ -606,15 +615,15 @@ const pasosConjunta = {
       vencer: async (ctx) => {
         reloj.avanzar(24 * 3600 + 60);
         registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo: 'Pasan 24 h sin más firmas (reloj simulado)' });
-        const r = await AS.caducarConjunta(ctx.m, ctx.sesionId);
-        return r.resuelta ? null : cerrarAutorizacion(ctx, r.jarm, { despues: usarDatos });
+        await AS.caducarConjunta(ctx.m, ctx.sesionId);
+        return 'consulta-firmas';
       }
     }
   },
   'firma-remota': {
     titulo: 'Firma desde un móvil real', quien: 'AS → apoderados · otro dispositivo (Supabase Realtime)', dispositivo: 'jorge',
     func: (ctx) => `${B(ctx)} ha avisado a los apoderados pendientes y ha generado un enlace de un solo uso para Jorge Paz. Ábrelo en otro móvil: Jorge se autenticará y firmará allí contra la misma entidad en la nube, y el móvil de Lucía y el diagrama se actualizarán solos.`,
-    alPulsar: (ctx) => `Esta pantalla espera a que Jorge firme o rechace desde el otro móvil. Con su firma se alcanzan 2 de 3: ${B(ctx)} crea el grant y Finanzia recibe el JARM.`,
+    alPulsar: (ctx) => `Esta pantalla espera a que Jorge firme o rechace desde el otro móvil. Con su firma se alcanzan 2 de 3 y el pre-grant pasa a Authorised: Finanzia lo sabrá al consultar /pre-grants.`,
     refs: ['Cap. 8.8'],
     pantalla: pantallaQR,
     pantallaEspera: (ctx) => pantallaLucia(ctx),
@@ -622,7 +631,7 @@ const pasosConjunta = {
       copiar: async (ctx) => { try { await navigator.clipboard.writeText(ctx.enlace); } catch { /* sin portapapeles */ } return null; },
       simular: () => 'jorge-aviso',
       // La firma (o el rechazo) llega desde el otro dispositivo por Realtime.
-      remoto: async (ctx, r) => (r?.jarm ? cerrarAutorizacion(ctx, r.jarm, { despues: usarDatos }) : null)
+      remoto: async (ctx, r) => (r?.preGrant ? 'consulta-firmas' : null)
     }
   },
   'jorge-aviso': {
@@ -663,8 +672,7 @@ const pasosConjunta = {
       autenticar: async (ctx) => {
         if (await AS.autenticarFirmante(ctx.m, ctx.sesionId, JORGE.nombre, JORGE.dni)) return 'jorge-revision';
         const r = await AS.caducarConjunta(ctx.m, ctx.sesionId);
-        if (r.resuelta) return null;
-        return cerrarAutorizacion(ctx, r.jarm, { despues: usarDatos });
+        return r.resuelta ? null : 'consulta-firmas';
       }
     }
   },
@@ -672,8 +680,8 @@ const pasosConjunta = {
     titulo: 'Jorge Paz revisa y firma', quien: 'Jorge Paz ↔ AS (SCA)', dispositivo: 'jorge',
     func: (ctx) => `Jorge ya se ha autenticado con autenticación reforzada. ${B(ctx)} le muestra la misma solicitud que vio Lucía (quién pide el acceso, finalidad literal, permisos, productos y vigencia) y quién la inició.`,
     alPulsar: (ctx) => (ctx.m.escenario === 'firma-rechazada'
-      ? `Rechazar: según la política interna de ${B(ctx)} (el perfil no la regula), la solicitud decae y Finanzia recibe access_denied. No se crea ningún grant.`
-      : `Firmar: se alcanzan 2 de 3 firmas. ${B(ctx)} crea el grant y responde por JARM; Finanzia canjea el código y consulta las APIs. El ID Token será de Lucía, que inició la solicitud.`),
+      ? `Rechazar: según la política interna de ${B(ctx)} (el perfil no la regula), la solicitud decae y el pre-grant pasa a Rejected. No se crea ningún grant.`
+      : `Firmar: se alcanzan 2 de 3 firmas y el pre-grant pasa a Authorised. Todavía no hay grant: ${B(ctx)} lo creará cuando Finanzia canjee el código que obtenga de /pre-grants.`),
     refs: ['Cap. 8.8'], principal: (ctx) => (ctx.m.escenario === 'firma-rechazada' ? 'rechazar' : 'firmar'),
     pantalla: (ctx) => {
       const s = sesionDe(ctx);
@@ -694,13 +702,35 @@ const pasosConjunta = {
     acciones: {
       firmar: async (ctx) => {
         const r = await AS.firmar(ctx.m, ctx.sesionId, JORGE.nombre);
-        if (r.pendiente || r.resuelta) return null;
-        return cerrarAutorizacion(ctx, r.jarm, { despues: usarDatos });
+        return r.preGrant ? 'consulta-firmas' : null;
       },
       rechazar: async (ctx) => {
         const r = await AS.rechazarFirma(ctx.m, ctx.sesionId, JORGE.nombre);
-        if (r.resuelta) return null;
-        return cerrarAutorizacion(ctx, r.jarm, { despues: usarDatos });
+        return r.preGrant ? 'consulta-firmas' : null;
+      }
+    }
+  },
+  'consulta-firmas': {
+    titulo: 'Finanzia consulta el resultado', quien: 'ERD → AS (GET /pre-grants, mTLS) · ERD → AS (token)', dispositivo: 'lucia',
+    func: (ctx) => `Finanzia vuelve a consultar GET /pre-grants/{pre_grant_id}?client_id=… (no más de una vez por minuto). La respuesta solo da el estado y, si las firmas están completas, un código de un solo uso de 60 s: nunca quién firmó ni cuántas firmas faltan.`,
+    alPulsar: (ctx) => ({
+      'firma-rechazada': 'Finanzia recibe Rejected: informa a Lucía de que la empresa no autorizó el acceso. No hay grant.',
+      'firmas-vencidas': 'Finanzia recibe Expired: la solicitud caducó y habría que iniciar otra. No hay grant.'
+    }[ctx.m.escenario] || `Finanzia recibe Authorised con el código y lo canjea con el code_verifier y el redirect_uri de la solicitud original. En ese momento ${B(ctx)} crea el grant y le asigna el grant_id. El ID Token es de Lucía, que inició la solicitud.`),
+    refs: ['Cap. 8.8', 'Anexo 12 · II.9'], principal: 'consultar',
+    pantalla: (ctx) => pantallaLucia(ctx, btn('Consultar el estado', 'consultar', { ico: 'reiniciar' })),
+    pantallaEspera: pantallaJorgeReposo,
+    acciones: {
+      consultar: async (ctx) => {
+        const r = await E.consultarPreGrant(ctx);
+        if (r.estado !== 200) return errorERD(ctx, 'No pudimos consultar la solicitud', `${B(ctx)} no respondió a la consulta del estado. Inténtalo más tarde.`, r);
+        const { status, code } = r.cuerpo;
+        if (status === 'Rejected') return errorERD(ctx, 'La empresa no autorizó el acceso', `Uno de los apoderados de ${EMPRESA} rechazó la solicitud. No se ha compartido ningún dato.`, r);
+        if (status === 'Expired') return errorERD(ctx, 'La solicitud caducó', 'No se completaron las firmas necesarias a tiempo. Puedes iniciarla de nuevo.', r);
+        if (status !== 'Authorised' || !code) return null;
+        const t = await E.canjear(ctx, code);
+        if (t.estado !== 200) return errorERD(ctx, 'No pudimos completar la conexión', `${B(ctx)} no aceptó el canje del código. No se ha compartido ningún dato.`, t);
+        return usarDatos(ctx);
       }
     }
   }
@@ -1192,7 +1222,7 @@ export const FLUJOS = [
     refs: ['Cap. 8.2', 'Cap. 8.8'],
     dispositivos: { lucia: 'Móvil de Lucía Ramos', jorge: 'Móvil de Jorge Paz' },
     escenarios: ['normal', 'firma-rechazada', 'firmas-vencidas'], inicio: 'inicio',
-    camino: ['inicio', 'resumen', 'redireccion', 'sca', 'consentimiento', 'firmas', 'jorge-aviso', 'jorge-sca', 'jorge-revision', 'resultado'],
+    camino: ['inicio', 'resumen', 'redireccion', 'sca', 'consentimiento', 'firmas', 'jorge-aviso', 'jorge-sca', 'jorge-revision', 'consulta-firmas', 'resultado'],
     preparar: async (ctx) => { ctx.ad = E.adAlta(ctx); },
     pasos: { ...pasosAlta, ...pasosConjunta }
   },
