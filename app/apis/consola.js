@@ -106,12 +106,16 @@ async function enviar() {
   const inicio = performance.now();
   const m = st.m;
   const mtls = ed.certificado === 'otro' ? m.huellaOtro : m.huellaErd;
-  const cab = async (cuerpo = '') => ({
-    'x-fapi-interaction-id': uuid(),
-    ...(autorizacion ? { Authorization: autorizacion } : {}),
-    ...(cuerpo ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
-    ...(ed.firmar ? await firmarPeticion({ metodo: e.metodo, url, cuerpo, autorizacion }, m.k.erd) : {})
-  });
+  // La firma cubre x-fapi-interaction-id y, en las APIs de datos, x-sfa-user-initiated (Anexo 12 · I.9 y IV.5).
+  const cab = async (cuerpo = '', extra = {}) => {
+    const base = { 'x-fapi-interaction-id': uuid(), ...extra };
+    return {
+      ...base,
+      ...(autorizacion ? { Authorization: autorizacion } : {}),
+      ...(cuerpo ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+      ...(ed.firmar ? await firmarPeticion({ metodo: e.metodo, url, cuerpo, autorizacion, cabeceras: base }, m.k.erd) : {})
+    };
+  };
   const token = autorizacion.replace(/^Bearer\s+/i, '');
   const u = new URL(url);
   const consulta = Object.fromEntries(u.searchParams);
@@ -163,7 +167,7 @@ async function enviar() {
       case 'historialGrant': { const cabeceras = await cab(); peticion = { ...peticion, cabeceras }; r = await AS.historialGrant(m, { mtls, tokenTexto: token, grantId, consulta, cabeceras }); break; }
       case 'revocarGrant': { const cabeceras = await cab(); peticion = { ...peticion, cabeceras }; r = await AS.revocarGrant(m, { mtls, tokenTexto: token, grantId, cabeceras }); break; }
       case 'llamarRS': {
-        const cabeceras = { Accept: 'application/json', 'x-sfa-user-initiated': ed.iniciado || 'true', ...(await cab()) };
+        const cabeceras = { Accept: 'application/json', ...(await cab('', { 'x-sfa-user-initiated': ed.iniciado || 'true' })) };
         peticion = { ...peticion, cabeceras };
         r = await AS.llamarRS(m, { mtls, tokenTexto: token, ruta: `${u.pathname}${u.search}`, cabeceras });
         break;
@@ -356,8 +360,8 @@ function cabecerasPrevias(e, ed) {
   if (e.cuerpo) filas.push(['Content-Type', 'application/x-www-form-urlencoded', 'auto']);
   if (ed.firmar) {
     if (e.cuerpo) filas.push(['Content-Digest', 'sha-256=:… del cuerpo:', 'auto']);
-    const comps = ['"@method"', '"@target-uri"', ...(ed.autorizacion ? ['"authorization"'] : []), ...(e.cuerpo ? ['"content-digest"'] : [])].join(' ');
-    filas.push(['Signature-Input', `sig1=(${comps});created=…;keyid="${S.KID_ERD}";tag="fapi-2-request"`, 'auto'], ['Signature', 'sig1=:… (PS256 con la clave de Firma JWS de Finanzia):', 'auto']);
+    const comps = ['"@method"', '"@target-uri"', '"x-fapi-interaction-id"', ...(e.cuerpo ? ['"content-digest"'] : []), ...(ed.autorizacion ? ['"authorization"'] : []), ...(e.op === 'llamarRS' ? ['"x-sfa-user-initiated"'] : [])].join(' ');
+    filas.push(['Signature-Input', `sig1=(${comps});created=…;keyid="${S.KID_ERD}";tag="sfa-pe-request"`, 'auto'], ['Signature', 'sig1=:… (PS256 con la clave de Firma JWS de Finanzia):', 'auto']);
   }
   return filas;
 }
@@ -382,7 +386,7 @@ function panelPeticion() {
     </tbody></table>`;
   } else if (st.tab === 'seguridad') {
     contenido = `<div class="c-seguridad">
-      <label class="c-check"><input type="checkbox" id="firmar" ${ed.firmar ? 'checked' : ''} ${e.firma ? '' : 'disabled'}>Firmar la petición (RFC 9421, tag fapi-2-request)${e.firma ? '' : ' · este endpoint no la usa'}</label>
+      <label class="c-check"><input type="checkbox" id="firmar" ${ed.firmar ? 'checked' : ''} ${e.firma ? '' : 'disabled'}>Firmar la petición (RFC 9421, tag sfa-pe-request)${e.firma ? '' : ' · este endpoint no la usa'}</label>
       <label class="c-check">Certificado mTLS
         <select id="certificado" ${e.mtls ? '' : 'disabled'}><option value="ligado" ${ed.certificado === 'ligado' ? 'selected' : ''}>Finanzia · ligado a los tokens</option><option value="otro" ${ed.certificado === 'otro' ? 'selected' : ''}>Finanzia · otro certificado habilitado</option></select></label>
       <p class="p-dim c-ayuda">mTLS simulado: el AS y el RS comparan la huella SHA-256 del certificado con el Directorio y con el cnf del token. Desactiva la firma o cambia el certificado para ver los rechazos (401 invalid_signature, 401 invalid_token).</p>

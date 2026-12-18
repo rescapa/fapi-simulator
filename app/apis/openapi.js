@@ -60,13 +60,13 @@ const COMPONENTES_COMUNES = {
   },
   parameters: {
     InteractionId: { name: 'x-fapi-interaction-id', in: 'header', required: true, schema: { type: 'string', format: 'uuid' }, description: 'Identificador de trazabilidad de extremo a extremo (Cap. 4.2).', example: '93bac548-d2de-4546-b106-880a5018460d' },
-    SignatureInput: { name: 'Signature-Input', in: 'header', required: true, schema: { type: 'string' }, description: 'Firma HTTP (RFC 9421) con tag="fapi-2-request". Cubre @method, @target-uri, authorization (si la hay) y content-digest (si hay cuerpo). Incluye created y keyid (kid del JWKS del participante).', example: 'sig1=("@method" "@target-uri" "authorization");created=1796300000;keyid="sig-erd-2026-09";tag="fapi-2-request"' },
+    SignatureInput: { name: 'Signature-Input', in: 'header', required: true, schema: { type: 'string' }, description: 'Firma HTTP (RFC 9421) con tag="sfa-pe-request" (Anexo 12 · I.9 y IV.5). Cubre, en este orden, @method, @target-uri, x-fapi-interaction-id, content-digest (si hay cuerpo), authorization (si la hay) y, en las APIs de datos, x-sfa-user-initiated. Incluye created y keyid (kid del JWKS del participante); sin alg.', example: 'sig1=("@method" "@target-uri" "x-fapi-interaction-id" "authorization");created=1796300000;keyid="sig-erd-2026-09";tag="sfa-pe-request"' },
     Signature: { name: 'Signature', in: 'header', required: true, schema: { type: 'string' }, description: 'Valor de la firma HTTP (PS256 o ES256 como algoritmo JWS, RFC 9421 §3.3.7).', example: 'sig1=:K2qGT5srn2OGbOIDzQ6kYT+ruaycnDAAUpKv+ePFfD0RAxn/1BUeZx/Kdrq32DrfakQ6bPsvB9aqZqognNT6be4olHROIkeV879RrsrObury8L9SCEibeoHyqU/yCjphSmEdd7WD+zrchK57quskKwRefy2iEC5S2uAH0EPyOZKWlvbKmKu5q4CaB8X/I5/+HLZLGvDiezqi6/7p2Gngf5hwZ0lSdy39vyNMaaAT0tKo6nuVw0S1MVg1Q7MpWYZs0soHjttq0uLIA3DIbQfLiIvK6/l0BdWTU7+2uQj7lBkQAsFZHoA96ZZgFquQrXRlmYOh+Hx5D9fJkXcXe5tmAg==:' },
     ContentDigest: { name: 'Content-Digest', in: 'header', required: true, schema: { type: 'string' }, description: 'Resumen SHA-256 del cuerpo (RFC 9530).', example: 'sha-256=:X48E9qOokqqrvdts8nOJRJN3OWDUoyWxBf7kbu9DBPE=:' }
   },
   headers: {
     InteractionId: { schema: { type: 'string', format: 'uuid' }, description: 'Mismo valor que el de la petición.' },
-    SignatureInput: { schema: { type: 'string' }, description: 'Firma HTTP de la respuesta (tag="fapi-2-response"): cubre @status, content-digest, @method;req y @target-uri;req.' },
+    SignatureInput: { schema: { type: 'string' }, description: 'Firma HTTP de la respuesta (tag="sfa-pe-response"): cubre @status, x-fapi-interaction-id, content-digest (si hay cuerpo), @method;req y @target-uri;req.' },
     Signature: { schema: { type: 'string' }, description: 'Valor de la firma HTTP de la respuesta, con la clave de Firma JWS de la EPD.' },
     ContentDigest: { schema: { type: 'string' }, description: 'Resumen SHA-256 del cuerpo (RFC 9530).' },
     WWWAuthenticate: { schema: { type: 'string' }, description: 'Bearer, con error="invalid_token" o "insufficient_scope" (Anexo 4).' }

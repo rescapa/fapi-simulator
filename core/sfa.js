@@ -191,14 +191,15 @@ const error = (estado, codigo, descripcion) => ({ estado, cuerpo: descripcion ? 
 // Firma HTTP (RFC 9421) de la petición de la ERD, verificada con la clave de su jwks_uri (Cap. 4.2).
 async function firmaPeticion(m, peticion, ok, autorizacion) {
   const v = await verificarPeticion({ metodo: peticion.metodo, url: peticion.url, cuerpo: peticion.cuerpo, autorizacion }, peticion.cabeceras, m.directorio[ERD.id].clave);
-  return ok(`Firma HTTP (RFC 9421, tag fapi-2-request) y Content-Digest válidas con el JWKS de la ERD${v.ok ? '' : `: ${v.motivo}`}`, 'Cap. 4.2', v.ok);
+  return ok(`Firma HTTP (RFC 9421, tag sfa-pe-request${peticion.cabeceras?.['x-sfa-user-initiated'] !== undefined ? ', con x-sfa-user-initiated cubierta' : ''}) y Content-Digest válidas con el JWKS de la ERD${v.ok ? '' : `: ${v.motivo}`}`, 'Cap. 4.2 · Anexo 12 · I.9', v.ok);
 }
 
-// Toda respuesta del AS y del RS va firmada (tag fapi-2-response) con la clave de Firma JWS de la EPD.
+// Toda respuesta del AS y del RS va firmada (tag sfa-pe-response) con la clave de Firma JWS de la EPD.
 // Cap. 4.2: devuelve el x-fapi-interaction-id recibido o, si la petición no lo trae, uno nuevo.
 async function firmada(m, peticion, r) {
   const id = { 'x-fapi-interaction-id': peticion.cabeceras?.['x-fapi-interaction-id'] || uuid() };
-  return { ...r, cabeceras: { ...id, ...(r.cabeceras || {}), ...(await firmarRespuesta(r, peticion, claveAS(m))) } };
+  const cabeceras = { ...id, ...(r.cabeceras || {}) };
+  return { ...r, cabeceras: { ...cabeceras, ...(await firmarRespuesta({ ...r, cabeceras }, peticion, claveAS(m))) } };
 }
 
 // El certificado presentado en el mTLS debe estar vigente y habilitado en el Directorio (Cap. 6 y 10).

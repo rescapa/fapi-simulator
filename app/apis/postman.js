@@ -17,7 +17,7 @@ function respuestas(e, request) {
       ...(cuerpo && !x.html ? [{ key: 'Content-Type', value: 'application/json' }] : x.html ? [{ key: 'Content-Type', value: 'text/html; charset=utf-8' }] : []),
       ...(e.mtls || e.firma ? [{ key: 'x-fapi-interaction-id', value: '93bac548-d2de-4546-b106-880a5018460d' }] : []),
       ...(firmada && cuerpo ? [{ key: 'Content-Digest', value: 'sha-256=:<SHA-256 del cuerpo>:' }] : []),
-      ...(firmada ? [{ key: 'Signature-Input', value: `sig1=("@status"${cuerpo ? ' "content-digest"' : ''} "@method";req "@target-uri";req);created=<unix>;keyid="sig-as-andino-2026-11";tag="fapi-2-response"` }, { key: 'Signature', value: 'sig1=:<firma ES256 de la EPD>:' }] : []),
+      ...(firmada ? [{ key: 'Signature-Input', value: `sig1=("@status" "x-fapi-interaction-id"${cuerpo ? ' "content-digest"' : ''} "@method";req "@target-uri";req);created=<unix>;keyid="sig-as-andino-2026-11";tag="sfa-pe-response"` }, { key: 'Signature', value: 'sig1=:<firma ES256 de la EPD>:' }] : []),
       ...Object.entries(x.cabeceras || {}).map(([key, value]) => ({ key, value }))
     ];
     return {
@@ -36,7 +36,7 @@ const AVISO = [
   '',
   'Las entidades y sus URL son ficticias: las peticiones documentan el perfil y se ejecutan desde la consola del simulador, que firma y simula el mTLS. Para usarla contra una implementación real hace falta:',
   '- Certificado Cliente mTLS del participante (tls_client_auth), configurado en Postman para los hosts mtls.* y api.*.',
-  '- Firma HTTP (RFC 9421) en cada petición: cabeceras Signature-Input y Signature con tag="fapi-2-request", y Content-Digest (RFC 9530) si hay cuerpo. Postman no firma con PS256/ES256 por sí solo: requiere un script de pre-request.',
+  '- Firma HTTP (RFC 9421) en cada petición: cabeceras Signature-Input y Signature con tag="sfa-pe-request" (Anexo 12 · I.9), que cubren también x-fapi-interaction-id y, en las APIs de datos, x-sfa-user-initiated, y Content-Digest (RFC 9530) si hay cuerpo. Postman no firma con PS256/ES256 por sí solo: requiere un script de pre-request.',
   '- Request object firmado (JAR) en la solicitud PAR, con la clave de Firma JWS del participante.',
   '- La autorización la abre el navegador de la usuaria (GET /authorize): el code vuelve en la respuesta JARM.',
   '',
@@ -63,8 +63,8 @@ function cabeceras(e) {
   if (e.cuerpo) h.push({ key: 'Content-Type', value: 'application/x-www-form-urlencoded' });
   if (e.firma) {
     if (e.cuerpo) h.push({ key: 'Content-Digest', value: 'sha-256=:<SHA-256 del cuerpo en Base64>:', description: 'RFC 9530' });
-    const comps = ['"@method"', '"@target-uri"', ...(e.bearer ? ['"authorization"'] : []), ...(e.cuerpo ? ['"content-digest"'] : [])].join(' ');
-    h.push({ key: 'Signature-Input', value: `sig1=(${comps});created=<unix>;keyid="<kid del JWKS>";tag="fapi-2-request"`, description: 'RFC 9421, calculada por un script de pre-request' });
+    const comps = ['"@method"', '"@target-uri"', '"x-fapi-interaction-id"', ...(e.cuerpo ? ['"content-digest"'] : []), ...(e.bearer ? ['"authorization"'] : []), ...(e.op === 'llamarRS' ? ['"x-sfa-user-initiated"'] : [])].join(' ');
+    h.push({ key: 'Signature-Input', value: `sig1=(${comps});created=<unix>;keyid="<kid del JWKS>";tag="sfa-pe-request"`, description: 'RFC 9421, calculada por un script de pre-request' });
     h.push({ key: 'Signature', value: 'sig1=:<firma PS256 o ES256 en Base64>:', description: 'RFC 9421' });
   }
   return h;

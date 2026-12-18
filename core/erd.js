@@ -15,20 +15,21 @@ export const SCOPE_ALTA = 'openid offline_access grant_management_query';
 
 const nota = (titulo, texto) => registro.añadir({ tipo: 'nota', de: 'usuario', a: 'usuario', titulo, nota: texto });
 
-// Toda petición de la ERD va firmada (RFC 9421, tag fapi-2-request) con su clave de Firma JWS.
-async function cabeceras(ctx, metodo, url, cuerpo, firmar = true, autorizacion) {
-  const base = { 'x-fapi-interaction-id': uuid() };
+// Toda petición de la ERD va firmada (RFC 9421, tag sfa-pe-request) con su clave de Firma JWS. extra: cabeceras
+// que también cubre la firma (x-sfa-user-initiated en las APIs de datos).
+async function cabeceras(ctx, metodo, url, cuerpo, firmar = true, autorizacion, extra = {}) {
+  const base = { 'x-fapi-interaction-id': uuid(), ...extra };
   if (cuerpo) base['Content-Type'] = 'application/x-www-form-urlencoded';
-  return firmar ? { ...base, ...(await firmarPeticion({ metodo, url, cuerpo, autorizacion }, ctx.m.k.erd)) } : base;
+  return firmar ? { ...base, ...(await firmarPeticion({ metodo, url, cuerpo, autorizacion, cabeceras: base }, ctx.m.k.erd)) } : base;
 }
 
-// La ERD verifica la firma de la respuesta (tag fapi-2-response, ligada a su petición con ;req)
+// La ERD verifica la firma de la respuesta (tag sfa-pe-response, ligada a su petición con ;req)
 // con la clave del jwks_uri de la EPD antes de procesarla; si no verifica, la descarta.
 async function recibir(ctx, metodo, url, r) {
   const v = await verificarRespuesta(r, { metodo, url }, ctx.m.directorio[epd(ctx.m).id].clave);
   const e = registro.todas().findLast((x) => x.tipo === 'http' && x.de === 'erd' && x.peticion?.url === url && x.respuesta?.cabeceras?.Signature === r.cabeceras?.Signature);
   if (e) {
-    (e.comprobaciones ||= []).push({ texto: `La ERD verifica la firma HTTP de la respuesta (RFC 9421, tag fapi-2-response) con el JWKS de la EPD${v.ok ? '' : `: ${v.motivo}`}`, ref: 'Cap. 4.2', ok: v.ok });
+    (e.comprobaciones ||= []).push({ texto: `La ERD verifica la firma HTTP de la respuesta (RFC 9421, tag sfa-pe-response) con el JWKS de la EPD${v.ok ? '' : `: ${v.motivo}`}`, ref: 'Cap. 4.2', ok: v.ok });
     if (!v.ok) e.error = true;
     registro.actualizar(e);
   }
@@ -277,8 +278,8 @@ export async function api(ctx, ruta, tokenTexto = ctx.tokens?.access, { iniciado
   const mtls = m.escenario === 'cert-distinto' ? m.huellaOtro : m.huellaErd;
   // En el inspector el token se abrevia; la firma cubre la cabecera Authorization completa.
   const cab = {
-    Authorization: 'Bearer eyJ…', Accept: 'application/json', 'x-sfa-user-initiated': String(iniciado),
-    ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http', tokenTexto && `Bearer ${tokenTexto}`))
+    Authorization: 'Bearer eyJ…', Accept: 'application/json',
+    ...(await cabeceras(ctx, 'GET', url, '', m.escenario !== 'sin-firma-http', tokenTexto && `Bearer ${tokenTexto}`, { 'x-sfa-user-initiated': String(iniciado) }))
   };
   return recibir(ctx, 'GET', url, await AS.llamarRS(m, { mtls, tokenTexto, ruta, cabeceras: cab }));
 }

@@ -112,14 +112,14 @@ Toda llamada de la ERD al AS (PAR, token, Grant Management) y al RS (APIs) va fi
 
 | | Petición (ERD) | Respuesta (AS y RS) |
 |---|---|---|
-| `tag` | `fapi-2-request` | `fapi-2-response` |
-| Componentes cubiertos | `@method`, `@target-uri`, `authorization` (si la hay) y `content-digest` (si hay cuerpo) | `@status`, `content-digest` (si hay cuerpo), `@method;req` y `@target-uri;req`, que ligan la respuesta a su petición |
+| `tag` | `sfa-pe-request` | `sfa-pe-response` |
+| Componentes cubiertos, en este orden | `@method`, `@target-uri`, `x-fapi-interaction-id`, `content-digest` (si hay cuerpo), `authorization` (si la hay) y, en las APIs de datos, `x-sfa-user-initiated` | `@status`, `x-fapi-interaction-id`, `content-digest` (si hay cuerpo), `@method;req` y `@target-uri;req`, que ligan la respuesta a su petición |
 | Parámetros | `created`, `keyid` (= `kid` de la JWK), `tag` | Igual |
 
 - **Algoritmo:** el de la clave de Firma JWS de cada participante, PS256 (ERD) o ES256 (EPD), como algoritmo JWS según RFC 9421 §3.3.7. Por eso `Signature-Input` no lleva `alg`: el verificador lo toma del `alg` de la JWK publicada en el JWKS. Una firma con `alg` se rechaza.
-- **Verificación:** se analiza `Signature-Input` como campo estructurado (RFC 8941), se elige la firma con el `tag` esperado, se exigen los componentes obligatorios, se comprueba el `Content-Digest` y que `created` esté a ±300 s.
-- **Valores de `tag`:** la versión final de FAPI 2.0 Message Signing no regula la firma HTTP; los valores se toman de sus borradores y son una convención del simulador, a la espera de que el Perfil SFA los fije.
-- **Fuera de alcance:** el descubrimiento de metadata (RFC 8414) es público y no va firmado.
+- **Verificación:** se analiza `Signature-Input` como campo estructurado (RFC 8941), se elige la firma con el `tag` esperado, se exigen los componentes obligatorios en el orden del perfil, se comprueba el `Content-Digest` y que `created` esté a ±300 s. Alterar `x-sfa-user-initiated` o `x-fapi-interaction-id` después de firmar da `401 invalid_signature`.
+- **Perfil de firma:** es el del Anexo 12 · I.9 (AS) y IV.5 (APIs de datos), extensión propia del SFA, porque FAPI 2.0 Message Signing no perfila la firma de mensajes HTTP.
+- **Pendiente:** el Anexo 12 · I.9.1 pide firmar también la respuesta de los metadatos. En el simulador, Finanzia los lee sin una petición HTTP real, y con las entidades en la nube la clave del AS no está en el navegador, así que la respuesta de los metadatos aún no va firmada.
 
 ## Consola de APIs
 
@@ -131,8 +131,8 @@ La consola reúne los 23 endpoints del Directorio, del AS y del RS de la entidad
 
 Funciona como Postman, pero las peticiones van contra el mismo AS y RS del simulador, en local o con las entidades en la nube (el mismo modo que el resto del simulador). La consola actúa como Finanzia (ERD):
 
-- **Firma lo que el perfil exige:** el request object del PAR (JAR, con la clave de Firma JWS de Finanzia) y cada petición (firma HTTP RFC 9421, `tag="fapi-2-request"`). El mTLS se simula con la huella del certificado, como en el resto del simulador.
-- **Verifica las respuestas:** comprueba la firma de cada respuesta del AS y del RS (`tag="fapi-2-response"`) y muestra las comprobaciones de la norma que hizo el AS o el RS, con su capítulo.
+- **Firma lo que el perfil exige:** el request object del PAR (JAR, con la clave de Firma JWS de Finanzia) y cada petición (firma HTTP RFC 9421, `tag="sfa-pe-request"`). El mTLS se simula con la huella del certificado, como en el resto del simulador.
+- **Verifica las respuestas:** comprueba la firma de cada respuesta del AS y del RS (`tag="sfa-pe-response"`) y muestra las comprobaciones de la norma que hizo el AS o el RS, con su capítulo.
 - **Rellena las variables:** `{{request_uri}}`, `{{code}}`, `{{code_verifier}}`, `{{access_token}}`, `{{refresh_token}}`, `{{grant_id}}`, `{{accountId}}` y `{{creditCardAccountId}}` se toman de las respuestas y se sustituyen al enviar. Las de la entidad (`{{issuer}}`, `{{mtls}}`, `{{api}}`…) cambian con el selector «Entidad».
 
 Cómo se usa:

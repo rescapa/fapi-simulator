@@ -79,11 +79,17 @@ export async function huellaCertificado(der) {
 // ---------- Firma de mensajes HTTP (RFC 9421) con Content-Digest (RFC 9530) ----------
 // Algoritmo: el JWS de la clave de Firma JWS del participante (PS256 o ES256), según RFC 9421
 // §3.3.7. Por eso Signature-Input no lleva «alg»: el verificador lo toma de la JWK (alg) del JWKS.
-// Peticiones: tag="fapi-2-request" y cubren @method, @target-uri, authorization (si la hay) y
-// content-digest (si hay cuerpo). Respuestas: tag="fapi-2-response" y cubren @status,
-// content-digest (si hay cuerpo) y @method;req y @target-uri;req, que las ligan a su petición.
-export const TAG_PETICION = 'fapi-2-request';
-export const TAG_RESPUESTA = 'fapi-2-response';
+// Perfil de firma del SFA (Anexo 12 · I.9 y IV.5), en este orden:
+// - Peticiones (tag="sfa-pe-request"): @method, @target-uri, x-fapi-interaction-id, content-digest (si hay
+//   cuerpo), authorization (si la hay) y x-sfa-user-initiated (en las APIs de datos).
+// - Respuestas (tag="sfa-pe-response"): @status, x-fapi-interaction-id, content-digest (si hay cuerpo),
+//   @method;req y @target-uri;req, que las ligan a su petición.
+export const TAG_PETICION = 'sfa-pe-request';
+export const TAG_RESPUESTA = 'sfa-pe-response';
+const INTERACCION = 'x-fapi-interaction-id';
+const INICIADO = 'x-sfa-user-initiated';
+// Valor de una cabecera sin distinguir mayúsculas (los nombres de campo HTTP no las distinguen).
+const cabecera = (cabeceras, nombre) => Object.entries(cabeceras || {}).find(([k]) => k.toLowerCase() === nombre)?.[1];
 const ETIQUETA = 'sig1';
 // Frescura: |ahora − created| ≤ 300 s. Simétrica porque firmante y verificador no comparten reloj
 // (con el banco en la nube, la ERD firma en el navegador y el AS verifica en el servidor).
@@ -101,18 +107,25 @@ async function firmar(componentes, tag, clave) {
   return { 'Signature-Input': `${ETIQUETA}=${params}`, Signature: `${ETIQUETA}=:${base64(new Uint8Array(firma))}:` };
 }
 
-export async function firmarPeticion({ metodo, url, cuerpo = '', autorizacion }, clave) {
+// cabeceras: las del mensaje que se firman además de las calculadas (x-fapi-interaction-id y, en las APIs de datos, x-sfa-user-initiated).
+export async function firmarPeticion({ metodo, url, cuerpo = '', autorizacion, cabeceras = {} }, clave) {
   const c = [['"@method"', metodo], ['"@target-uri"', url]];
   const cab = {};
-  if (autorizacion) c.push(['"authorization"', autorizacion]);
+  const id = cabecera(cabeceras, INTERACCION);
+  if (id) c.push([`"${INTERACCION}"`, id]);
   if (cuerpo) c.push(['"content-digest"', (cab['Content-Digest'] = await contentDigest(cuerpo))]);
+  if (autorizacion) c.push(['"authorization"', autorizacion]);
+  const iniciado = cabecera(cabeceras, INICIADO);
+  if (iniciado !== undefined) c.push([`"${INICIADO}"`, iniciado]);
   return { ...cab, ...(await firmar(c, TAG_PETICION, clave)) };
 }
 
-export async function firmarRespuesta({ estado, cuerpo }, { metodo, url }, clave) {
+export async function firmarRespuesta({ estado, cuerpo, cabeceras = {} }, { metodo, url }, clave) {
   const texto = cuerpoTexto(cuerpo);
   const c = [['"@status"', String(estado)]];
   const cab = {};
+  const id = cabecera(cabeceras, INTERACCION);
+  if (id) c.push([`"${INTERACCION}"`, id]);
   if (texto) c.push(['"content-digest"', (cab['Content-Digest'] = await contentDigest(texto))]);
   c.push(['"@method";req', metodo], ['"@target-uri";req', url]);
   return { ...cab, ...(await firmar(c, TAG_RESPUESTA, clave)) };
@@ -168,6 +181,9 @@ async function verificar({ cabeceras, valores, exigidos, tag, cuerpo, clave }) {
     if (Number.isInteger(e.params.expires) && e.params.expires < ahora) return fallo('firma caducada (expires)');
     const faltan = exigidos.filter((id) => !e.componentes.includes(id));
     if (faltan.length) return fallo(`no cubre ${faltan.join(', ')}`);
+    // Anexo 12 · I.9.3: los componentes van en el orden del perfil.
+    const orden = e.componentes.filter((id) => exigidos.includes(id));
+    if (orden.join() !== exigidos.join()) return fallo(`componentes fuera del orden del perfil: ${exigidos.join(' ')}`);
     if (cuerpo && cabeceras['Content-Digest'] !== (await contentDigest(cuerpo))) return fallo('Content-Digest no coincide con el cuerpo');
     const componentes = [];
     for (const id of e.componentes) {
@@ -181,19 +197,28 @@ async function verificar({ cabeceras, valores, exigidos, tag, cuerpo, clave }) {
   }
 }
 
+// Componentes exigidos, en el orden del perfil: x-fapi-interaction-id siempre; authorization si la petición la
+// lleva; x-sfa-user-initiated si la lleva (APIs de datos), para que su valor no pueda alterarse (Anexo 12 · IV.5 d).
 export function verificarPeticion({ metodo, url, cuerpo = '', autorizacion }, cabeceras, clave) {
   const valores = new Map([['"@method"', metodo], ['"@target-uri"', url]]);
+  const id = cabecera(cabeceras, INTERACCION);
+  if (id) valores.set(`"${INTERACCION}"`, id);
+  const digest = cabecera(cabeceras, 'content-digest');
+  if (digest) valores.set('"content-digest"', digest);
   if (autorizacion) valores.set('"authorization"', autorizacion);
-  if (cabeceras?.['Content-Digest']) valores.set('"content-digest"', cabeceras['Content-Digest']);
-  const exigidos = [...valores.keys()].filter((id) => id !== '"content-digest"');
-  if (cuerpo) exigidos.push('"content-digest"');
-  return verificar({ cabeceras, valores, exigidos, tag: TAG_PETICION, cuerpo, clave });
+  const iniciado = cabecera(cabeceras, INICIADO);
+  if (iniciado !== undefined) valores.set(`"${INICIADO}"`, iniciado);
+  const exigidos = ['"@method"', '"@target-uri"', `"${INTERACCION}"`, ...(cuerpo ? ['"content-digest"'] : []), ...(autorizacion ? ['"authorization"'] : []), ...(iniciado !== undefined ? [`"${INICIADO}"`] : [])];
+  return verificar({ cabeceras: { ...cabeceras, 'Content-Digest': digest }, valores, exigidos, tag: TAG_PETICION, cuerpo, clave });
 }
 
 export function verificarRespuesta({ estado, cuerpo, cabeceras }, { metodo, url }, clave) {
   const texto = cuerpoTexto(cuerpo);
   const valores = new Map([['"@status"', String(estado)], ['"@method";req', metodo], ['"@target-uri";req', url]]);
-  if (cabeceras?.['Content-Digest']) valores.set('"content-digest"', cabeceras['Content-Digest']);
-  const exigidos = ['"@status"', '"@method";req', '"@target-uri";req', ...(texto ? ['"content-digest"'] : [])];
-  return verificar({ cabeceras, valores, exigidos, tag: TAG_RESPUESTA, cuerpo: texto, clave });
+  const id = cabecera(cabeceras, INTERACCION);
+  if (id) valores.set(`"${INTERACCION}"`, id);
+  const digest = cabecera(cabeceras, 'content-digest');
+  if (digest) valores.set('"content-digest"', digest);
+  const exigidos = ['"@status"', `"${INTERACCION}"`, ...(texto ? ['"content-digest"'] : []), '"@method";req', '"@target-uri";req'];
+  return verificar({ cabeceras: { ...cabeceras, 'Content-Digest': digest }, valores, exigidos, tag: TAG_RESPUESTA, cuerpo: texto, clave });
 }
