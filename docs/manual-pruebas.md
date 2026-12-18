@@ -148,6 +148,19 @@ Se ejecutó todo el manual contra el simulador publicado, con las entidades en l
 
 Diferencia conocida del modo nube: en V-01 el acuse `202` del evento llega **sin firma**. La clave de Finanzia vive en el navegador, como se explica en el README. El resto del SET se cumple igual que en local: `typ`, `sub_id` opaco, `client_id` e `initiating_entity: user`.
 
+### 9.2 Ejecución en local (2026-12-18)
+
+Se ejecutó el manual con las entidades en el navegador. El simulador se sirvió con `python servidor.py` y se abrió en `http://127.0.0.1:8765/`, porque el servidor solo escucha en IPv4 y `localhost` puede resolver a IPv6.
+
+| Ejecución | Casos del manual | Resultado |
+|---|---|---|
+| Suite de regresión en local | Todos los **A**, más las comprobaciones de detalle de F, M, T, E, Q, P y V | 87/87 |
+| Interfaz en modo local | Los mismos **S** y el mismo recorrido de la consola que en la nube | 39 OK, sin errores de página |
+
+- **Misma cobertura que en la nube.** La interfaz tiene una comprobación menos que en la nube: la de conexión, que solo existe en modo nube.
+- **V-01.** En local, el acuse `202` del evento sí va firmado, porque la clave de Finanzia está en el mismo navegador que las entidades.
+- **No aplican en local.** La firma y el rechazo desde un segundo dispositivo (P-03 y P-07 con `firma.html`) y el JWKS de la Edge Function (M-05) solo existen en modo nube. Están cubiertos en §9.1.
+
 ## 10. Interpretaciones aplicadas
 
 Si la SBS aclara alguno de estos puntos, hay que revisar los casos afectados:
