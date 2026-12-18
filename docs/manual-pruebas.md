@@ -161,6 +161,21 @@ Se ejecutó el manual con las entidades en el navegador. El simulador se sirvió
 - **V-01.** En local, el acuse `202` del evento sí va firmado, porque la clave de Finanzia está en el mismo navegador que las entidades.
 - **No aplican en local.** La firma y el rechazo desde un segundo dispositivo (P-03 y P-07 con `firma.html`) y el JWKS de la Edge Function (M-05) solo existen en modo nube. Están cubiertos en §9.1.
 
+### 9.3 Firma conjunta con dos móviles reales (2026-12-18)
+
+Se ejecutó a mano la actuación conjunta del §7 con dos móviles físicos y las entidades en la nube, desde el simulador publicado.
+
+1. En el primer móvil, Lucía abrió `#conjunta/normal`, se autenticó y firmó. Después pulsó «Firmar desde un móvil real».
+2. En el segundo móvil, Jorge Paz abrió el enlace de un solo uso (QR), se autenticó con su DNI y firmó.
+
+| Casos | Resultado |
+|---|---|
+| P-01 y P-02: JARM `sfa_authorization_pending` y `/pre-grants` en `AwaitingAuthorisation` en el móvil de Lucía | OK |
+| P-03: el móvil de Lucía pasa solo a la consulta de `/pre-grants` (Realtime) y recibe `Authorised` | OK |
+| P-04: canje del código, grant creado y datos de la empresa | OK |
+
+El rechazo desde un móvil real (P-07) no se ejecutó con dos móviles. Está cubierto con dos dispositivos simulados en §9.1.
+
 ## 10. Interpretaciones aplicadas
 
 Si la SBS aclara alguno de estos puntos, hay que revisar los casos afectados:
