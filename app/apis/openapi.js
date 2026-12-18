@@ -48,6 +48,8 @@ function escalar(x, n) {
 // ---------- Piezas comunes ----------
 const ref = (r) => ({ $ref: r });
 const err = (descripcion, codigos) => ({ description: descripcion, content: { 'application/json': { schema: ref('#/components/schemas/Error'), ...(codigos ? { examples: Object.fromEntries(codigos.map((c) => [c, { value: { error: c } }])) } : {}) } } });
+// Anexo 12 · IV.7: errores de las APIs de datos con la estructura ErrorResponse (sfa-data-common).
+const errDatos = (descripcion, codigos, extra = {}) => ({ description: descripcion, ...extra, content: { 'application/json': { schema: ref('#/components/schemas/ErrorResponse'), examples: Object.fromEntries(codigos.map((c) => [c, { value: { errors: [{ code: c, title: c, detail: descripcion }], meta: { requestDateTime: '2026-12-01T08:00:01-05:00' } } }])) } } });
 const FIRMA_RESP = { 'x-fapi-interaction-id': ref('#/components/headers/InteractionId'), 'Signature-Input': ref('#/components/headers/SignatureInput'), Signature: ref('#/components/headers/Signature') };
 const PARAM_FIRMA = [ref('#/components/parameters/InteractionId'), ref('#/components/parameters/SignatureInput'), ref('#/components/parameters/Signature')];
 
@@ -264,7 +266,7 @@ function especificacionAS(e, v) {
         PARResponse: { type: 'object', properties: { request_uri: { type: 'string' }, expires_in: { type: 'integer', example: 90 } } },
         TokenCode: { type: 'object', required: ['grant_type', 'code', 'redirect_uri', 'code_verifier', 'client_id'], properties: { grant_type: { const: 'authorization_code' }, code: { type: 'string', example: 'SplxlOBeZQQYbYS6WxSbIA' }, redirect_uri: { type: 'string', example: v.redirect_uri }, code_verifier: { type: 'string', example: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk' }, client_id: { type: 'string', example: v.client_id } } },
         TokenRefresh: { type: 'object', required: ['grant_type', 'refresh_token', 'client_id'], properties: { grant_type: { const: 'refresh_token' }, refresh_token: { type: 'string', example: '8xLOxBtZp8' }, client_id: { type: 'string', example: v.client_id } } },
-        TokenResponse: { type: 'object', properties: { access_token: { type: 'string' }, id_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer', example: 600 }, refresh_token: { type: 'string', description: 'Solo con offline_access y si el grant no es de un solo uso (Cap. 8.6).' }, grant_id: { type: 'string' }, authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } },
+        TokenResponse: { type: 'object', required: ['access_token', 'token_type', 'expires_in', 'grant_id'], description: 'grant_id en toda respuesta; authorization_details salvo en la revocación; id_token solo en el canje del código (Anexo 12 · II.7.3).', properties: { access_token: { type: 'string' }, id_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer', example: 600 }, refresh_token: { type: 'string', description: 'Solo con offline_access y si el grant no es de un solo uso (Cap. 8.6).' }, grant_id: { type: 'string' }, authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } },
         GrantResumen: { type: 'object', properties: { grant_id: { type: 'string' }, status: { type: 'string', enum: ['Authorised', 'Revoked', 'Expired'] }, created_at: { type: 'string', format: 'date-time' }, validTo: { type: 'string', format: 'date-time' } } },
         Grant: { allOf: [ref('#/components/schemas/GrantResumen'), { type: 'object', properties: { authorization_details: { type: 'array', items: ref('#/components/schemas/AuthorizationDetail') } } }] },
         GrantEvent: { type: 'object', properties: { type: { type: 'string', enum: ['created', 'merged', 'replaced', 'revoked', 'expired'] }, time: { type: 'string', format: 'date-time' }, channel: { type: 'string', enum: ['ERD', 'EPD', 'AS'] } } }
@@ -364,14 +366,14 @@ function especificacionRS(e, v) {
         ],
         responses: {
           200: { description: 'Datos', headers: FIRMA_RESP, content: { 'application/json': { schema: cuentas ? sobreRS(DATA_CUENTAS[r.action]) : { type: 'object' }, example: DATOS[r.action] } } },
-          400: err('Falta x-fapi-interaction-id o x-sfa-user-initiated, o un parámetro no tiene el formato esperado', ['invalid_request']),
-          401: { ...err('Token ausente, inválido, no ligado al certificado o firma HTTP no válida', ['invalid_token', 'invalid_signature']), headers: auth },
-          403: { ...err('Operación o recurso no consentidos, o fuera de vigencia', ['insufficient_scope']), headers: auth },
-          404: { description: 'La ruta o el método no existen.' },
-          405: { description: 'Método no admitido.', headers: { Allow: { schema: { type: 'string' }, example: 'GET' } } },
-          406: { description: 'El encabezado Accept no admite application/json.' },
-          ...(fechas ? { 422: err('Rango de fechas invertido o fuera de la profundidad histórica de 36 meses', ['invalid_date_range']) } : {}),
-          429: { description: 'Límite de consumo superado.', headers: { 'Retry-After': { schema: { type: 'integer' }, description: 'Segundos hasta poder repetir.' } } }
+          400: errDatos('Falta x-fapi-interaction-id o x-sfa-user-initiated, o un parámetro no tiene el formato esperado', ['invalid_request']),
+          401: errDatos('Token inválido, no ligado al certificado o firma HTTP no válida. Sin Authorization: WWW-Authenticate Bearer, sin código ni cuerpo', ['invalid_token', 'invalid_signature'], { headers: auth }),
+          403: errDatos('Operación o recurso no consentidos, o fuera de vigencia', ['insufficient_scope'], { headers: auth }),
+          404: errDatos('La ruta no existe en la especificación de la API', ['not_found']),
+          405: errDatos('Método no admitido', ['method_not_allowed'], { headers: { Allow: { schema: { type: 'string' }, example: 'GET' } } }),
+          406: errDatos('El encabezado Accept no admite application/json', ['not_acceptable']),
+          ...(fechas ? { 422: errDatos('Rango de fechas invertido o fuera de la profundidad histórica de 36 meses', ['invalid_date_range']) } : {}),
+          429: errDatos('Acceso no iniciado por el usuario que excede frequency (frequency_exceeded) o límite de consumo superado (too_many_requests)', ['frequency_exceeded', 'too_many_requests'], { headers: { 'Retry-After': { schema: { type: 'integer' }, description: 'Segundos hasta poder repetir.' } } })
         }
       }
     };
@@ -393,7 +395,16 @@ function especificacionRS(e, v) {
         FromTransactionDate: { name: 'fromTransactionDate', in: 'query', schema: { type: 'string', format: 'date' }, description: 'Fecha inicial, inclusive (hora de Lima). Sin fechas: últimos 30 días.' },
         ToTransactionDate: { name: 'toTransactionDate', in: 'query', schema: { type: 'string', format: 'date' }, description: 'Fecha final, inclusive. Profundidad histórica: 36 meses.' }
       },
-      schemas: { ...COMPONENTES_COMUNES.schemas, ...(e.tipos.includes(CUENTAS) ? ESQUEMAS_CUENTAS : {}) }
+      schemas: {
+        ...COMPONENTES_COMUNES.schemas, ...(e.tipos.includes(CUENTAS) ? ESQUEMAS_CUENTAS : {}),
+        ErrorResponse: {
+          type: 'object', required: ['errors', 'meta'], description: 'Estructura de error de las APIs de datos (Anexo 12 · IV.7; sfa-data-common). Códigos en minúsculas.',
+          properties: {
+            errors: { type: 'array', minItems: 1, items: { type: 'object', required: ['code', 'title', 'detail'], properties: { code: { type: 'string', pattern: '^[a-z][a-z0-9_]*$' }, title: { type: 'string', maxLength: 255 }, detail: { type: 'string', maxLength: 2048 }, field: { type: 'string' } } } },
+            meta: { type: 'object', required: ['requestDateTime'], properties: { requestDateTime: { type: 'string', format: 'date-time' } } }
+          }
+        }
+      }
     }
   };
 }

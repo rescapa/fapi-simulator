@@ -39,7 +39,9 @@ export const CONTROLES = [
 ];
 
 // ---------- Ayudas de contenido ----------
-const tecnico = (r) => `${r.estado} ${r.cuerpo?.error || ''}${r.cuerpo?.error_description ? ` · ${r.cuerpo.error_description}` : ''}`;
+// Código y descripción del error: formato OAuth (AS) o ErrorResponse de las APIs de datos (Anexo 12 · IV.7).
+const codigoError = (c) => c?.error || c?.errors?.[0]?.code || '';
+const tecnico = (r) => { const d = r.cuerpo?.error_description || r.cuerpo?.errors?.[0]?.detail; return `${r.estado} ${codigoError(r.cuerpo)}${d ? ` · ${d}` : ''}`; };
 const minus = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 
 function resumenAD(ad) {
@@ -972,7 +974,7 @@ const pasosRevocarERD = {
     pantalla: (ctx) => movil({
       titulo: 'Tu evaluación',
       cuerpo: `${centro('escudo', '', `Ya no compartes datos de ${B(ctx)}`, 'No podemos actualizar tu evaluación porque revocaste el acceso.')}
-        <p class="codigo-error">${ctx.prueba?.estado} ${ctx.prueba?.cuerpo?.error || ''}</p>`,
+        <p class="codigo-error">${ctx.prueba?.estado} ${codigoError(ctx.prueba?.cuerpo)}</p>`,
       pie: `${btn('Volver al inicio', 'inicio', { tipo: 'secondary', ico: 'izquierda' })}${btn('Volver a empezar', 'reiniciar', { tipo: 'ghost', ico: 'reiniciar' })}`
     })
   },

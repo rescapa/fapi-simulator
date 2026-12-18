@@ -240,7 +240,8 @@ function expirar(g, evento) {
 // Cap. 7.2 y 8.6: un grant es de un solo uso cuando todos sus objetos tienen recurringIndicator false.
 export const esUnico = (ad) => ad.length > 0 && ad.every((o) => o.recurringIndicator === false);
 
-// ---------- Metadata (RFC 8414) ----------
+// ---------- Metadata (RFC 8414; Anexo 12 · II.4.1) ----------
+// Sin introspection_endpoint ni userinfo_endpoint: la introspección es interna de la EPD y el perfil excluye UserInfo.
 export function metadataAS(m) {
   const EPD = epd(m);
   return {
@@ -248,11 +249,15 @@ export function metadataAS(m) {
     authorization_endpoint: `${epd(m).issuer}/authorize`,
     pushed_authorization_request_endpoint: `${epd(m).issuer}/par`,
     token_endpoint: `${epd(m).issuer}/token`,
-    introspection_endpoint: `${epd(m).issuer}/introspect`,
     grant_management_endpoint: `${epd(m).issuer}/grants`,
-    grant_management_actions_supported: ['create', 'merge', 'replace', 'query', 'revoke'],
+    grant_management_actions_supported: ['query', 'revoke', 'create', 'merge', 'replace'],
+    grant_management_action_required: false,
     jwks_uri: EPD.jwksUri,
     require_pushed_authorization_requests: true,
+    require_signed_request_object: true,
+    authorization_response_iss_parameter_supported: true,
+    scopes_supported: ['openid', 'offline_access', 'grant_management_query', 'grant_management_revoke'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
     response_types_supported: ['code'],
     response_modes_supported: ['jwt'],
     token_endpoint_auth_methods_supported: ['tls_client_auth'],
@@ -263,12 +268,12 @@ export function metadataAS(m) {
     id_token_signing_alg_values_supported: ['PS256', 'ES256'],
     authorization_details_types_supported: EPD.tipos,
     acr_values_supported: [ACR],
-    claims_supported: ['sub', 'acr', 'amr', 'auth_time'],
+    claims_supported: ['iss', 'sub', 'aud', 'exp', 'iat', 'auth_time', 'nonce', 'acr', 'amr'],
+    claims_parameter_supported: false,
     subject_types_supported: ['public'],
     mtls_endpoint_aliases: {
       pushed_authorization_request_endpoint: `${epd(m).mtls}/par`,
       token_endpoint: `${epd(m).mtls}/token`,
-      introspection_endpoint: `${epd(m).mtls}/introspect`,
       grant_management_endpoint: `${epd(m).mtls}/grants`
     }
   };
@@ -311,13 +316,12 @@ export function validarAD(ad, ahoraMs, tiposRegistrados) {
   return null;
 }
 
-// Cap. 7.2: considerando el grant resultante, un mismo type no puede mezclar objetos de un solo uso
-// (recurringIndicator false) y recurrentes (true).
+// Cap. 7.2 y Anexo 12 · II.6.6 (validación 8): el grant resultante no puede combinar objetos de un solo uso
+// (recurringIndicator false) y recurrentes (true). El perfil lo exige por type; el Anexo 12 lo extiende a todo
+// el grant, porque el consentimiento de un solo uso se consume y expira como un todo (8.6).
 export function mezclaRecurrencia(ad) {
-  const porType = new Map();
-  for (const o of ad) porType.set(o.type, (porType.get(o.type) || new Set()).add(o.recurringIndicator));
-  const t = [...porType].find(([, v]) => v.size > 1)?.[0];
-  return t ? `${TYPES[t]?.nombre || t}: el grant resultante combina objetos con recurringIndicator true y false` : null;
+  const valores = new Set(ad.map((o) => o.recurringIndicator));
+  return valores.size > 1 ? 'el grant resultante combina objetos con recurringIndicator true y false' : null;
 }
 
 const esFechaUTC = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v) && !Number.isNaN(new Date(v).getTime());
@@ -378,7 +382,7 @@ export async function par(m, { mtls, cuerpo, cabeceras }) {
     if (!ok('authorization_details conforme: types, actions, purpose y vigencia máxima', 'Cap. 7 · Anexo 1', !e)) return fin(error(400, 'invalid_authorization_details', e));
     const resultante = accion === 'merge' ? [...m.as.grants.get(r.grant_id).ad, ...r.authorization_details] : r.authorization_details;
     const mezcla = mezclaRecurrencia(resultante);
-    if (!ok('Ningún type del grant resultante mezcla recurringIndicator true y false', 'Cap. 7.2', !mezcla)) return fin(error(400, 'invalid_authorization_details', mezcla));
+    if (!ok('El grant resultante no mezcla recurringIndicator true y false', 'Cap. 7.2 · Anexo 12 · II.6.6', !mezcla)) return fin(error(400, 'invalid_authorization_details', mezcla));
   }
   if (!ok('PKCE con método S256', 'Cap. 5.3', r.code_challenge && r.code_challenge_method === 'S256')) return fin(error(400, 'invalid_request'));
 
@@ -684,7 +688,8 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
     ok('El access token anterior queda invalidado', 'Anexo 3', true);
     const at = await emitirAccess(m, { sub: g.sub, clientId: cuerpo.client_id, scope: rt.scope, grantId: g.id, cnf: mtls });
     jwts.push({ etiqueta: 'Access token', token: at, verificado: true });
-    return fin({ estado: 200, cuerpo: { access_token: at, token_type: 'Bearer', expires_in: VIDA_ACCESS } });
+    // Anexo 12 · II.7.3: la renovación devuelve también grant_id y authorization_details (sin ID Token ni refresh token).
+    return fin({ estado: 200, cuerpo: { access_token: at, token_type: 'Bearer', expires_in: VIDA_ACCESS, grant_id: g.id, authorization_details: g.ad } });
   }
 
   const c = m.as.codigos.get(cuerpo.code);
@@ -737,7 +742,8 @@ export async function token(m, { mtls, cuerpo, cabeceras }) {
   }
   c.emitidos = { access: decodificarJWT(at).contenido.jti, refresh: respuesta.refresh_token };
   if (!unico) ok(revocacion ? 'Sin refresh token: token de revocación limitado a un único grant' : 'Refresh token solo porque se pidió offline_access', 'Cap. 8.7', true);
-  if (!revocacion) Object.assign(respuesta, { grant_id: g.id, authorization_details: g.ad });
+  // Anexo 12 · II.7.3: grant_id en toda respuesta (en la revocación, el grant a revocar); authorization_details salvo en la revocación.
+  Object.assign(respuesta, { grant_id: g.id, ...(revocacion ? {} : { authorization_details: g.ad }) });
   return fin({ estado: 200, cuerpo: respuesta });
 }
 
@@ -994,18 +1000,20 @@ export async function revocarDesdeEPD(m, grantId) {
 }
 
 // ---------- Eventos (Cap. 11): Security Event Token (RFC 8417) entregado por push (RFC 8935) ----------
-async function emitirEvento(m, grantId) {
+// Anexo 12 · V.5: grant-revoked lleva client_id e initiating_entity (user: el usuario, en la EPD o desde la ERD;
+// epd: la EPD o su AS por una causa prevista, p. ej. la suspensión de la ERD).
+async function emitirEvento(m, grantId, iniciador = 'user') {
   const origen = reloj.ahora();
   const iat = Math.floor(origen / 1000);
   // Solo tipo, sujeto (opaco), origen y hora: sin datos del usuario ni del consentimiento (Cap. 11.3).
   const set = {
     iss: epd(m).issuer, aud: ERD.id, iat, jti: uuid(), txn: uuid(),
     sub_id: { format: 'opaque', id: grantId },
-    events: { [EVENTO_REVOCACION]: { event_timestamp: iat } }
+    events: { [EVENTO_REVOCACION]: { event_timestamp: iat, client_id: m.as.grants.get(grantId)?.clientId || ERD.clientId, initiating_entity: iniciador } }
   };
   const jws = await firmarJWT({ typ: 'secevent+jwt' }, set, claveAS(m));
   const v = await verificarJWT(jws, m.directorio[epd(m).id].clave);
-  const tipoOk = decodificarJWT(jws).cabecera?.typ === 'secevent+jwt' && v.contenido?.aud === ERD.id && !!v.contenido?.events?.[EVENTO_REVOCACION];
+  const tipoOk = decodificarJWT(jws).cabecera?.typ === 'secevent+jwt' && v.contenido?.aud === ERD.id && !!v.contenido?.events?.[EVENTO_REVOCACION]?.client_id && ['user', 'epd'].includes(v.contenido?.events?.[EVENTO_REVOCACION]?.initiating_entity);
   const duplicado = m.erd.eventos.has(set.jti);
   m.erd.eventos.add(set.jti);
   if (v.ok && tipoOk && !duplicado) m.erd.estados[grantId] = 'Revocado';
@@ -1203,6 +1211,26 @@ function recorridoUnico(g) {
   return [...claves];
 }
 
+// Anexo 12 · IV.7 y sfa-data-common: ErrorResponse de las APIs de datos. Sin datos de terceros ni del usuario.
+const TITULOS_DATOS = {
+  invalid_request: 'Solicitud mal formada', invalid_token: 'Token no válido', invalid_signature: 'Firma del mensaje no válida',
+  insufficient_scope: 'Operación o recurso no consentido', not_found: 'Ruta no encontrada', method_not_allowed: 'Método no admitido',
+  not_acceptable: 'Formato no admitido', too_many_requests: 'Límite de consumo superado', frequency_exceeded: 'Frecuencia autorizada superada',
+  invalid_date_range: 'Rango de fechas no válido', internal_error: 'Error interno'
+};
+const DETALLES_DATOS = {
+  invalid_token: 'El token de acceso no es válido.', invalid_signature: 'La firma del mensaje no es válida.',
+  insufficient_scope: 'La autorización no comprende la operación o el recurso solicitado.', not_found: 'La ruta no existe en la especificación de la API.',
+  method_not_allowed: 'El endpoint solo admite GET.', not_acceptable: 'La API solo responde application/json.',
+  frequency_exceeded: 'El acceso no iniciado por el usuario de este periodo ya fue utilizado.'
+};
+const CODIGO_POR_ESTADO = { 404: 'not_found', 405: 'method_not_allowed', 406: 'not_acceptable', 429: 'too_many_requests', 500: 'internal_error' };
+function errorDatos(r) {
+  const code = r.cuerpo?.error || r.codigo || CODIGO_POR_ESTADO[r.estado] || 'internal_error';
+  const detail = r.cuerpo?.error_description || DETALLES_DATOS[code] || TITULOS_DATOS[code] || code;
+  return { errors: [{ code, title: TITULOS_DATOS[code] || code, detail: /\.$/.test(detail) ? detail : `${detail}.`, ...(r.campo ? { field: r.campo } : {}) }], meta: { requestDateTime: lima(reloj.ahora()) } };
+}
+
 export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabeceras, metodo = 'GET' }) {
   const { lista, ok } = comprobador();
   const [ruta, consulta = ''] = rutaCompleta.split('?');
@@ -1211,8 +1239,12 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
   const peticion = { metodo, url: conDatos(url, q), cabeceras, mtls };
   const e = registro.añadir({ tipo: 'http', de: 'erd', a: 'rs', titulo: `API ${ruta.replace('/v1', '')}`, peticion, respuesta: null, comprobaciones: lista });
   const cerrar = async (r) => {
-    // Anexo 4: 401 sin token → «Bearer» sin código; el resto de errores del RS llevan su código en WWW-Authenticate.
-    const autenticar = r.estado === 401 ? (r.cuerpo?.error ? `Bearer error="${r.cuerpo.error}"` : 'Bearer') : r.estado === 403 ? 'Bearer error="insufficient_scope"' : null;
+    // Anexo 12 · IV.7: los errores de las APIs de datos usan la estructura ErrorResponse ({errors[], meta}) del
+    // Anexo 2, con códigos en minúsculas; el 401 sin token va sin código ni cuerpo («Bearer»).
+    if (r.estado >= 400 && !(r.estado === 401 && !r.cuerpo)) r = { ...r, cuerpo: errorDatos(r) };
+    delete r.codigo;
+    const codigo = r.cuerpo?.errors?.[0]?.code;
+    const autenticar = r.estado === 401 ? (codigo ? `Bearer error="${codigo}"` : 'Bearer') : r.estado === 403 ? 'Bearer error="insufficient_scope"' : null;
     r = await firmada(m, peticion, { ...r, cabeceras: { ...(r.cabeceras || {}), ...(autenticar ? { 'WWW-Authenticate': autenticar } : {}) } });
     e.respuesta = r;
     e.error = r.estado >= 400;
@@ -1261,7 +1293,7 @@ export async function llamarRS(m, { mtls, tokenTexto, ruta: rutaCompleta, cabece
     if (!g.automatico || ahora >= g.automatico.inicio + duracion) g.automatico = { inicio: ahora, vistos: [] };
     const repetido = g.automatico.vistos.includes(clave);
     if (!ok(`Acceso no iniciado por el usuario dentro de frequency (${o.frequency})`, 'Cap. 7.1 · 8.6', !repetido)) {
-      return cerrar({ estado: 429, cuerpo: '', cabeceras: { 'Retry-After': String(Math.ceil((g.automatico.inicio + duracion - ahora) / 1000)) } });
+      return cerrar({ estado: 429, codigo: 'frequency_exceeded', cabeceras: { 'Retry-After': String(Math.ceil((g.automatico.inicio + duracion - ahora) / 1000)) } });
     }
     g.automatico.vistos.push(clave);
   } else {

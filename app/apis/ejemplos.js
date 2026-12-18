@@ -72,7 +72,20 @@ const PAGINACION = e(400, 'invalid_request', 'Parámetros no válidos', 'page o 
 
 const PAGINA = (base, data) => ({ data, links: { self: `${base}?page=1&page-size=25`, first: `${base}?page=1&page-size=25`, last: `${base}?page=1&page-size=25` }, meta: { totalRecords: data.length, totalPages: 1 } });
 
+// Anexo 12 · IV.7: los errores de las APIs de datos usan ErrorResponse ({errors[], meta}); el 401 sin token va sin cuerpo.
+const CODIGO_DATOS = { 404: 'not_found', 405: 'method_not_allowed', 406: 'not_acceptable', 429: 'frequency_exceeded' };
+const aDatos = (x) => {
+  if (x.codigo < 400 || (x.codigo === 401 && !x.cuerpo)) return x;
+  const code = x.cuerpo?.error || CODIGO_DATOS[x.codigo];
+  const titulo = x.nombre.split(' · ').slice(1).join(' · ');
+  return { ...x, nombre: `${x.codigo} ${code} · ${titulo}`, cuerpo: { errors: [{ code, title: titulo, detail: x.cuerpo?.error_description || x.motivo }], meta: { requestDateTime: '2026-12-01T08:00:01-05:00' } } };
+};
+
 function rs(endpoint) {
+  return rsBase(endpoint).map(aDatos);
+}
+
+function rsBase(endpoint) {
   const conRecurso = /\{\{(accountId|creditCardAccountId)\}\}/.test(endpoint.url);
   const movimientos = /^ReadAccountTransactions$|^ReadOverdraftTransactions$/.test(endpoint.action);
   const bearer = (error) => ({ cabeceras: { 'WWW-Authenticate': error ? `Bearer error="${error}"` : 'Bearer' } });
@@ -90,7 +103,7 @@ function rs(endpoint) {
     e(405, '', 'Método no admitido', 'El método HTTP no está definido para la ruta; la respuesta incluye el encabezado Allow.', { cabeceras: { Allow: 'GET' } }),
     e(406, '', 'Formato no aceptable', 'El encabezado Accept no admite application/json.'),
     ...(movimientos ? [e(422, 'invalid_date_range', 'Error de negocio', 'El rango de fechas está invertido o excede la profundidad histórica de 36 meses (API de Cuentas, numeral 5.4).', { detalle: 'El rango está invertido o excede la profundidad histórica de 36 meses' })] : []),
-    e(429, '', 'Límite de consumo superado', 'Acceso no iniciado por el usuario (x-sfa-user-initiated: false) que repite una consulta dentro del periodo de frequency (Cap. 7.1 y 8.6); la respuesta incluye Retry-After.', { cabeceras: { 'Retry-After': '86400' } })
+    e(429, 'frequency_exceeded', 'Frecuencia autorizada superada', 'Acceso no iniciado por el usuario (x-sfa-user-initiated: false) que repite una consulta dentro del periodo de frequency (Cap. 7.1 y 8.6); la respuesta incluye Retry-After.', { cabeceras: { 'Retry-After': '86400' } })
   ];
 }
 
@@ -101,10 +114,12 @@ const porEndpoint = () => ({
   ],
   'as-metadata': [ok(200, 'Metadata', {
     issuer: v.issuer, authorization_endpoint: `${v.issuer}/authorize`, pushed_authorization_request_endpoint: `${v.issuer}/par`, token_endpoint: `${v.issuer}/token`,
-    grant_management_endpoint: `${v.issuer}/grants`, grant_management_actions_supported: ['create', 'merge', 'replace', 'query', 'revoke'], jwks_uri: v.jwks_uri,
-    require_pushed_authorization_requests: true, response_types_supported: ['code'], response_modes_supported: ['jwt'], token_endpoint_auth_methods_supported: ['tls_client_auth'],
+    grant_management_endpoint: `${v.issuer}/grants`, grant_management_actions_supported: ['query', 'revoke', 'create', 'merge', 'replace'], grant_management_action_required: false, jwks_uri: v.jwks_uri,
+    require_pushed_authorization_requests: true, require_signed_request_object: true, authorization_response_iss_parameter_supported: true,
+    scopes_supported: ['openid', 'offline_access', 'grant_management_query', 'grant_management_revoke'], grant_types_supported: ['authorization_code', 'refresh_token'],
+    response_types_supported: ['code'], response_modes_supported: ['jwt'], token_endpoint_auth_methods_supported: ['tls_client_auth'],
     tls_client_certificate_bound_access_tokens: true, code_challenge_methods_supported: ['S256'], authorization_details_types_supported: ent.tipos,
-    acr_values_supported: ['urn:sfa:pe:acr:reforzada'], claims_supported: ['sub', 'acr', 'amr', 'auth_time'], subject_types_supported: ['public'],
+    acr_values_supported: ['urn:sfa:pe:acr:reforzada'], claims_supported: ['iss', 'sub', 'aud', 'exp', 'iat', 'auth_time', 'nonce', 'acr', 'amr'], claims_parameter_supported: false, subject_types_supported: ['public'],
     mtls_endpoint_aliases: { pushed_authorization_request_endpoint: `${v.mtls}/par`, token_endpoint: `${v.mtls}/token`, grant_management_endpoint: `${v.mtls}/grants` }
   })],
   'as-jwks': [ok(200, 'JWKS', { keys: [{ kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0', alg: 'ES256', kid: kidAS(ent.clave), use: 'sig' }] })],
@@ -113,7 +128,7 @@ const porEndpoint = () => ({
     e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el parámetro request o un parámetro obligatorio del request object (por ejemplo sfa_user o response_type), o sfa_user.documentType no pertenece al catálogo del Anexo 1 (numeral 7).', { detalle: 'sfa_user.documentType no pertenece al catálogo del Anexo 1' }),
     e(400, 'invalid_request_object', 'Request object no válido', 'La firma no verifica, el algoritmo no es PS256 ni ES256, aud no es el issuer, exp o nbf fuera de vigencia (más de 60 min entre ambos) o el jti ya se usó.'),
     e(400, 'invalid_authorization_details', 'Permisos no válidos', 'authorization_details no cumple la estructura del perfil, o incluye un type o una action fuera del Anexo 1 o de los registrados por el cliente, o validTo supera la vigencia máxima de la finalidad.', { detalle: 'authorization_details[0].validTo excede la vigencia máxima de BAN-01 (12 meses)' }),
-    e(400, 'invalid_authorization_details', 'Recurrencia mezclada', 'Considerando el grant resultante, un mismo type combina objetos con recurringIndicator true y false (Cap. 7.2).', { detalle: 'Cuentas: el grant resultante combina objetos con recurringIndicator true y false' }),
+    e(400, 'invalid_authorization_details', 'Recurrencia mezclada', 'Considerando el grant resultante, combina objetos con recurringIndicator true y false, aunque sean de types distintos (Anexo 12 · II.6.6, que extiende el Cap. 7.2).', { detalle: 'el grant resultante combina objetos con recurringIndicator true y false' }),
     e(400, 'invalid_scope', 'Scopes no admitidos', 'Se piden a la vez offline_access y grant_management_revoke (Cap. 8.7), o un scope no admitido (falta openid, scopes OIDC de datos o scopes estáticos).', { detalle: 'offline_access y grant_management_revoke no pueden combinarse' }),
     e(400, 'invalid_request', 'Acción de Grant Management no válida', 'grant_management_action distinto de create, merge o replace; merge o replace sin grant_id; create con grant_id; o revocación sin grant_id.', { detalle: 'Acción de Grant Management no válida' }),
     e(400, 'invalid_grant_id', 'Grant no utilizable', 'El grant_id no existe, es de otro cliente o no está en estado autorizado.'),
@@ -131,6 +146,7 @@ const porEndpoint = () => ({
   ],
   'as-token-code': [
     ok(200, 'Tokens', { access_token: JWT, id_token: JWT, token_type: 'Bearer', expires_in: 600, refresh_token: '8xLOxBtZp8', grant_id: GRANT, authorization_details: AD }),
+    ok(200, 'Tokens para revocar (scope grant_management_revoke): grant_id del grant a revocar, sin refresh token ni authorization_details', { access_token: JWT, id_token: JWT, token_type: 'Bearer', expires_in: 600, grant_id: GRANT }),
     ok(200, 'Tokens de un grant de un solo uso (sin refresh token)', { access_token: JWT, id_token: JWT, token_type: 'Bearer', expires_in: 600, grant_id: GRANT, authorization_details: [{ ...AD[0], recurringIndicator: false, frequency: undefined }] }, { motivo: 'Con recurringIndicator false en todos los objetos, el AS no emite refresh token aunque se pida offline_access (Cap. 8.6).' }),
     e(400, 'invalid_request', 'Solicitud mal formada', 'Falta un parámetro obligatorio: code, redirect_uri o code_verifier.', { detalle: 'Falta code_verifier' }),
     e(400, 'invalid_grant', 'Código no válido', 'El código venció (60 s), ya se usó, es de otro cliente o el redirect_uri no coincide. Ante su reutilización, el AS revoca además los tokens emitidos a partir de él.', { detalle: 'Código ya utilizado' }),
@@ -139,7 +155,7 @@ const porEndpoint = () => ({
     ...FIRMA_TOKEN
   ],
   'as-token-refresh': [
-    ok(200, 'Nuevo access token', { access_token: JWT, token_type: 'Bearer', expires_in: 600 }),
+    ok(200, 'Nuevo access token (con grant_id y authorization_details, sin ID Token)', { access_token: JWT, token_type: 'Bearer', expires_in: 600, grant_id: GRANT, authorization_details: AD }),
     e(400, 'invalid_request', 'Solicitud mal formada', 'Falta el refresh_token.', { detalle: 'Falta refresh_token' }),
     e(400, 'invalid_grant', 'Refresh token no válido', 'No existe, es de otro cliente, lo invalidó un merge o un replace, o su grant no está en estado autorizado.', { detalle: 'Refresh token invalidado: operación merge' }),
     e(400, 'unsupported_grant_type', 'Tipo de grant no admitido', 'grant_type distinto de authorization_code o refresh_token.'),
