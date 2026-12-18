@@ -116,9 +116,49 @@ export async function llamar(m, op, args) {
 }
 
 // Avisos de lo que hacen otros dispositivos (por ejemplo, la firma de Jorge en su móvil).
+// Realtime no reenvía lo que se perdió mientras la conexión estaba caída (pantalla bloqueada, cambio de red,
+// pestaña en segundo plano), así que además se leen las acciones pendientes de la tabla: al suscribirse (y al
+// volver a hacerlo), al volver la pestaña a primer plano, al recuperar la red y cada 10 s. Cada acción se
+// entrega una sola vez, en orden.
 export function escucharMundo(id, alRecibir) {
+  let ultimo = 0;
+  let activo = true;
+  const entregar = (fila) => {
+    if (!activo || !fila || fila.id <= ultimo) return;
+    ultimo = fila.id;
+    alRecibir(fila);
+  };
+  // Si se pide otra lectura mientras hay una en curso, se repite al terminar (la acción nueva puede no estar en ella).
+  let leyendo = null;
+  let repetir = false;
+  const ponerseAlDia = () => {
+    if (leyendo) { repetir = true; return leyendo; }
+    leyendo = (async () => {
+      do {
+        repetir = false;
+        try {
+          const { data } = await cliente.from('acciones').select('*').eq('mundo', id).gt('id', ultimo).order('id');
+          (data || []).forEach(entregar);
+        } catch { /* sin red: se reintenta en la siguiente ocasión */ }
+      } while (repetir && activo);
+      leyendo = null;
+    })();
+    return leyendo;
+  };
   const canal = cliente.channel(`mundo-${id}`)
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'acciones', filter: `mundo=eq.${id}` }, (p) => alRecibir(p.new))
-    .subscribe();
-  return () => cliente.removeChannel(canal);
+    // El aviso de Realtime solo dispara la lectura: así las acciones llegan completas y en orden aunque
+    // alguna anterior se haya perdido (los id son globales, no consecutivos por mundo).
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'acciones', filter: `mundo=eq.${id}` }, () => ponerseAlDia())
+    .subscribe((estado) => { if (estado === 'SUBSCRIBED') ponerseAlDia(); });
+  const alVolver = () => { if (document.visibilityState === 'visible') ponerseAlDia(); };
+  document.addEventListener('visibilitychange', alVolver);
+  window.addEventListener('online', ponerseAlDia);
+  const sondeo = setInterval(ponerseAlDia, 10000);
+  return () => {
+    activo = false;
+    clearInterval(sondeo);
+    document.removeEventListener('visibilitychange', alVolver);
+    window.removeEventListener('online', ponerseAlDia);
+    cliente.removeChannel(canal);
+  };
 }
