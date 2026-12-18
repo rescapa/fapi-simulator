@@ -159,7 +159,7 @@ function especificacionAS(e, v) {
     paths: {
       '/.well-known/openid-configuration': {
         servers: [{ url: v.issuer }],
-        get: { tags: ['Descubrimiento'], summary: 'Metadata del AS', description: 'RFC 8414 y OpenID Connect Discovery. El issuer debe coincidir con el registrado en el Directorio (Cap. 2.4).', security: [], responses: { 200: { description: 'Metadata', content: { 'application/json': { schema: { type: 'object' } } } } } }
+        get: { tags: ['Descubrimiento'], summary: 'Metadata del AS', description: 'RFC 8414 y OpenID Connect Discovery. El issuer debe coincidir con el registrado en el Directorio (Cap. 2.4). La petición no va firmada; la respuesta sí (tag sfa-pe-response), y la ERD la verifica con el JWKS de la EPD registrado en el Directorio (Anexo 12 · I.9.1).', security: [], responses: { 200: { description: 'Metadata', headers: FIRMA_RESP, content: { 'application/json': { schema: { type: 'object' } } } } } }
       },
       [new URL(v.jwks_uri).pathname]: {
         servers: [{ url: new URL(v.jwks_uri).origin }],

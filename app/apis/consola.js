@@ -133,7 +133,7 @@ async function enviar() {
           : { estado: 404, cuerpo: '' };
         break;
       }
-      case 'metadata': r = { estado: 200, cuerpo: S.metadataAS(m) }; break;
+      case 'metadata': { const cabeceras = { 'x-fapi-interaction-id': uuid() }; peticion = { ...peticion, cabeceras }; r = await AS.metadatos(m, { cabeceras }); break; }
       case 'jwks': r = { estado: 200, cuerpo: { keys: [await exportarPublica(m.directorio[S.epd(m).id].clave)] } }; break;
       case 'par': {
         let propio;

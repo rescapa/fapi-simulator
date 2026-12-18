@@ -66,7 +66,9 @@ export async function descubrir(ctx) {
     comprobaciones: [{ texto: 'Participante habilitado con rol EPD', ref: 'Cap. 2.3.1', ok: p.estado === 'Habilitado' && p.roles.includes('EPD') }]
   });
   const habilitada = p.estado === 'Habilitado' && p.roles.includes('EPD');
-  const meta = metadataAS(ctx.m);
+  // Anexo 12 · I.9.1: la respuesta de los metadatos va firmada; la ERD la verifica con el JWKS registrado en el Directorio.
+  const r = await recibir(ctx, 'GET', p.metadata, await AS.metadatos(ctx.m, { cabeceras: { 'x-fapi-interaction-id': uuid() } }));
+  const meta = r.estado === 200 ? r.cuerpo : {};
   const alias = meta.mtls_endpoint_aliases || {};
   const comprobaciones = [
     { texto: 'issuer de la metadata = issuer registrado en el Directorio', ref: 'Cap. 2.4', ok: meta.issuer === p.issuer },
@@ -74,11 +76,13 @@ export async function descubrir(ctx) {
     { texto: `acr_values_supported incluye ${ACR} y claims_supported incluye acr y amr`, ref: 'Cap. 2.4 · Anexo 1 · 6', ok: !!meta.acr_values_supported?.includes(ACR) && ['acr', 'amr'].every((x) => meta.claims_supported?.includes(x)) },
     { texto: `authorization_details_types_supported: ${(meta.authorization_details_types_supported || []).join(', ')}`, ref: 'Cap. 7 · RFC 9396 §10', ok: !!meta.authorization_details_types_supported?.length }
   ];
-  registro.añadir({
-    tipo: 'http', de: 'erd', a: 'as', titulo: 'Metadata del AS (RFC 8414)',
-    peticion: { metodo: 'GET', url: p.metadata }, respuesta: { estado: 200, cuerpo: meta }, comprobaciones,
-    error: !comprobaciones.every((x) => x.ok)
-  });
+  const e = registro.todas().findLast((x) => x.titulo === 'Metadata del AS (RFC 8414)');
+  if (e) {
+    (e.comprobaciones ||= []).push(...comprobaciones);
+    if (!comprobaciones.every((x) => x.ok)) e.error = true;
+    registro.actualizar(e);
+  }
+  if (r.estado !== 200) return false;
   // Una contraparte no habilitada o con metadata incoherente no se usa (Cap. 2.3).
   if (!habilitada || !comprobaciones.every((x) => x.ok)) return false;
   ctx.metadata = meta;

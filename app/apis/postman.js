@@ -11,7 +11,7 @@ const ESTADOS = { 200: 'OK', 201: 'Created', 204: 'No Content', 303: 'See Other'
 // Ejemplos guardados (pestaña «Examples» de Postman): la respuesta correcta y los errores del Anexo 4.
 function respuestas(e, request) {
   return ejemplos(e).map((x) => {
-    const firmada = e.mtls && x.codigo !== 303;
+    const firmada = (e.mtls || e.id === 'as-metadata') && x.codigo !== 303;
     const cuerpo = x.cuerpo === '' || x.cuerpo === undefined ? '' : typeof x.cuerpo === 'string' ? x.cuerpo : JSON.stringify(x.cuerpo, null, 2);
     const header = [
       ...(cuerpo && !x.html ? [{ key: 'Content-Type', value: 'application/json' }] : x.html ? [{ key: 'Content-Type', value: 'text/html; charset=utf-8' }] : []),

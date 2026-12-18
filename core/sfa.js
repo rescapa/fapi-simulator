@@ -287,6 +287,21 @@ export function metadataAS(m) {
   };
 }
 
+// ---------- AS · GET /.well-known/openid-configuration (Anexo 12 · I.9.1) ----------
+// La solicitud no va firmada ni por mTLS (el AS no puede identificar al cliente); la respuesta sí, con la clave
+// de Firma JWS de la EPD, para que la ERD compruebe que los metadatos vienen de ella.
+export async function metadatos(m, { cabeceras = {} } = {}) {
+  const peticion = { metodo: 'GET', url: `${epd(m).issuer}/.well-known/openid-configuration`, cabeceras };
+  const r = await firmada(m, peticion, { estado: 200, cuerpo: metadataAS(m) });
+  http('erd', 'as', 'Metadata del AS (RFC 8414)', peticion, r, {
+    comprobaciones: [
+      { texto: 'Solicitud sin firma ni mTLS: endpoint público, sin autenticación del cliente', ref: 'Anexo 12 · I.9.1', ok: true },
+      { texto: 'Respuesta firmada (RFC 9421, tag sfa-pe-response) con la clave de Firma JWS de la EPD', ref: 'Anexo 12 · I.9.1', ok: true }
+    ]
+  });
+  return r;
+}
+
 // ---------- RAR: validación de authorization_details (Cap. 7, Anexo 1) ----------
 export function validarAD(ad, ahoraMs, tiposRegistrados) {
   if (!Array.isArray(ad) || !ad.length) return 'authorization_details ausente o vacío';

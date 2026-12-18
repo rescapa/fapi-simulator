@@ -47,7 +47,7 @@ export const ENDPOINTS = [
   },
   {
     id: 'as-metadata', carpeta: 'AS · Descubrimiento', nombre: 'Metadata del AS', metodo: 'GET', url: '{{issuer}}/.well-known/openid-configuration', op: 'metadata',
-    descripcion: 'Metadata del AS (RFC 8414, OpenID Connect Discovery): endpoints, mtls_endpoint_aliases, algoritmos, acr y tipos de authorization_details (Cap. 2.4).'
+    descripcion: 'Metadata del AS (RFC 8414, OpenID Connect Discovery): endpoints, mtls_endpoint_aliases, algoritmos, acr y tipos de authorization_details (Cap. 2.4). La petición no va firmada; la respuesta sí (Anexo 12 · I.9.1).'
   },
   {
     id: 'as-jwks', carpeta: 'AS · Descubrimiento', nombre: 'JWKS del AS', metodo: 'GET', url: '{{jwks_uri}}', op: 'jwks',

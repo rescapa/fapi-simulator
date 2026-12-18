@@ -35,7 +35,7 @@ const MAX_DESFASE = 400 * 86400_000;
 // Operaciones del propietario: las mismas de core/banco.js.
 const PROPIETARIO = new Set([
   'par', 'autorizar', 'autenticar', 'decidir', 'token', 'llamarRS', 'consultarGrant', 'revocarGrant', 'listarGrants', 'historialGrant',
-  'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar', 'consultarPreGrant',
+  'avisarApoderados', 'autenticarFirmante', 'rechazarFirma', 'caducarConjunta', 'firmar', 'consultarPreGrant', 'metadatos',
   'accederBancaEPD', 'consultarDesdeEPD', 'revocarDesdeEPD', 'sembrarOtrasERD', 'olvidarUltimo',
   'elegirEntidad', 'estado', 'invitar', 'guardar', 'copiar', 'combinar'
 ]);

@@ -119,7 +119,7 @@ Toda llamada de la ERD al AS (PAR, token, Grant Management) y al RS (APIs) va fi
 - **Algoritmo:** el de la clave de Firma JWS de cada participante, PS256 (ERD) o ES256 (EPD), como algoritmo JWS según RFC 9421 §3.3.7. Por eso `Signature-Input` no lleva `alg`: el verificador lo toma del `alg` de la JWK publicada en el JWKS. Una firma con `alg` se rechaza.
 - **Verificación:** se analiza `Signature-Input` como campo estructurado (RFC 8941), se elige la firma con el `tag` esperado, se exigen los componentes obligatorios en el orden del perfil, se comprueba el `Content-Digest` y que `created` esté a ±300 s. Alterar `x-sfa-user-initiated` o `x-fapi-interaction-id` después de firmar da `401 invalid_signature`.
 - **Perfil de firma:** es el del Anexo 12 · I.9 (AS) y IV.5 (APIs de datos), extensión propia del SFA, porque FAPI 2.0 Message Signing no perfila la firma de mensajes HTTP.
-- **Pendiente:** el Anexo 12 · I.9.1 pide firmar también la respuesta de los metadatos. En el simulador, Finanzia los lee sin una petición HTTP real, y con las entidades en la nube la clave del AS no está en el navegador, así que la respuesta de los metadatos aún no va firmada.
+- **Metadatos (Anexo 12 · I.9.1):** la petición no va firmada (no hay autenticación del cliente), pero la respuesta sí. Finanzia la verifica con el JWKS de la EPD registrado en el Directorio antes de usar ningún endpoint. El JWKS no se firma, porque solo podría verificarse con sus propias llaves.
 
 ## Consola de APIs
 
